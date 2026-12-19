@@ -1,0 +1,22 @@
+# reckonerr config: /config/reckonerr.toml (or $RECKONERR_CONFIG). Keep it chmod 600:
+# it holds API keys. trawlerr.api_key can also come from $RECKONERR_TRAWLERR_API_KEY.
+
+[trawlerr]
+url = "http://trawlerr:7979"
+api_key = ""                 # trawlerr's own API key ([server] api_key in trawlerr.toml)
+
+[navidrome]
+url = "http://navidrome:4533"
+
+[listenbrainz]
+url = "https://api.listenbrainz.org"
+
+[state]
+database = "/config/reckonerr.db"
+
+# One entry per person. Playlists are created with that person's own Navidrome key
+# (Navidrome: user menu -> Players & API keys), so they belong to them.
+[[users]]
+name = "me"
+navidrome_api_key = ""
+listenbrainz_token = ""      # optional: lets reckonerr read their private ListenBrainz playlists

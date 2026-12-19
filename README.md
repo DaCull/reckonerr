@@ -1,0 +1,75 @@
+# reckonerr
+
+Playlist bots for a self-hosted music server: they decide *what* to play, and
+[trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
+library yet. Playlists land in Navidrome, under each person's own account.
+
+Status: v0.1, personal use. One bot so far: **import**.
+
+## Import
+
+Turns a playlist from elsewhere into a Navidrome playlist with the same tracks in
+the same order. Missing tracks are fetched through trawlerr. Importing the same
+source again updates that playlist in place.
+
+Sources:
+
+| Source | How tracks are identified |
+| --- | --- |
+| Exportify CSV (Spotify playlists) | ISRC: the exact recording, via MusicBrainz |
+| ListenBrainz playlist (URL, `lb:<playlist mbid>`, or a saved `.jspf`) | MusicBrainz recording ID: exact |
+| M3U / M3U8 | `#EXTINF` "Artist - Title" (or the file name) and length |
+| Text file | one "Artist - Title" per line |
+
+Two steps, so nothing downloads until you've looked:
+
+```sh
+reckonerr import plan "Road Trip.csv"     # works out every track; downloads nothing
+reckonerr import apply 3f9c2a1b           # fetch what's missing, build the playlist
+reckonerr import apply 3f9c2a1b --skip 4,9   # ...leaving out tracks you don't want
+reckonerr import run "Road Trip.csv"      # both at once, when the plans have stopped surprising you
+```
+
+The plan lists each track as already yours or to fetch, with how sure the match
+is: **exact** (ISRC or MusicBrainz ID), **good** (by name, length matches),
+**likely**, **doubtful** (length differs, or MusicBrainz's match is a live or
+other version), or **name only** (not on MusicBrainz). Example line, with
+placeholder names:
+
+```
+? get    7. Example Band - Night Drive 3:58  [First Album]
+            by name, length 5:12 vs 3:58
+```
+
+Other commands: `reckonerr import show <plan>`, `reckonerr playlists`,
+`reckonerr check-config` (checks trawlerr and each user's Navidrome key).
+
+## Users
+
+Each person in the config has their own Navidrome API key (Navidrome: user menu →
+Players & API keys), and their playlists are made with it, so they show up only
+in their apps. With more than one user, pick with `--user`. trawlerr and the
+library are shared.
+
+## Running it
+
+A container on the same Docker network as trawlerr and Navidrome; it idles, and
+you run commands with `docker exec`:
+
+```sh
+docker exec reckonerr reckonerr import plan /config/imports/Road\ Trip.csv
+```
+
+Configuration: [config.example.toml](config.example.toml), at
+`/config/reckonerr.toml` (keep it `chmod 600`). No dependencies beyond Python's
+standard library.
+
+## Development
+
+```sh
+pip install -e . pytest ruff
+pytest
+ruff check src tests && ruff format src tests
+```
+
+Examples and tests use placeholder names or public-domain music only.
