@@ -206,15 +206,6 @@ def env(tmp_path, monkeypatch):
     n_srv.shutdown()
 
 
-def cli_last_plan(cfg):
-    import sqlite3
-    import tomllib
-
-    with open(cfg, "rb") as f:
-        db = tomllib.load(f)["state"]["database"]
-    return sqlite3.connect(db).execute("SELECT id FROM plans ORDER BY created DESC LIMIT 1").fetchone()[0]
-
-
 def test_plan_then_apply(env, capsys, monkeypatch):
     cfg, csv, t_state, n_state = env
     cli.main(["--config", cfg, "import", "plan", csv, "--json"])
@@ -258,8 +249,8 @@ def test_plan_then_apply(env, capsys, monkeypatch):
     answers = iter(["", "s"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
-    run_id = cli_last_plan(cfg)
-    cli.main(["--config", cfg, "import", "review", run_id])
+    # by the trawlerr request ID the report also shows, not only the plan ID
+    cli.main(["--config", cfg, "import", "review", again["trawlerr_request"]])
     out = capsys.readouterr().out
     assert "waiting for your review" in out and "4. Scott Joplin - The Entertainer" in out
     assert t_state["decisions"] == {(1, 1): {"action": "accept"}}
@@ -352,3 +343,17 @@ def test_created_for_follows_the_newest(monkeypatch):
     assert src.entries[0].title == "Maple Leaf Rag"
     with pytest.raises(ValueError):
         sources.load("lb:weekly-exploration")  # no listenbrainz_user
+
+
+def test_fetch_progress_is_brief(capsys):
+    show = cli._progress_fetch()
+    for i in range(26):
+        show({"progress": f"{i}/25", "needs_review": ["x"] if i >= 12 else []})
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [
+        "  trawlerr: 0/25 done",
+        "  trawlerr: 10/25 done",
+        "  trawlerr: 12/25 done, 1 waiting",
+        "  trawlerr: 20/25 done, 1 waiting",
+        "  trawlerr: 25/25 done, 1 waiting",
+    ]

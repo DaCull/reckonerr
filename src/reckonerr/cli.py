@@ -43,16 +43,26 @@ def _progress_plan(i, n, row):
         print(f"  checked {i}/{n}", file=sys.stderr, flush=True)
 
 
-def _progress_fetch():
-    shown = {"last": None}
+def _progress_fetch(step=10):
+    """A line every `step` tracks, when the number waiting changes, and at the end."""
+    shown = {"bucket": None, "waiting": 0}
 
     def show(st):
-        line = f"  trawlerr: {st['progress']} done" + (
-            f", {len(st['needs_review'])} waiting" if st.get("needs_review") else ""
+        waiting = len(st.get("needs_review") or [])
+        done, _, total = str(st.get("progress", "")).partition("/")
+        try:
+            done, total = int(done), int(total)
+        except ValueError:
+            done, total = 0, 0
+        bucket = done if done >= total else done // step
+        if bucket == shown["bucket"] and waiting == shown["waiting"]:
+            return
+        shown.update(bucket=bucket, waiting=waiting)
+        print(
+            f"  trawlerr: {st['progress']} done" + (f", {waiting} waiting" if waiting else ""),
+            file=sys.stderr,
+            flush=True,
         )
-        if line != shown["last"]:
-            print(line, file=sys.stderr, flush=True)
-            shown["last"] = line
 
     return show
 

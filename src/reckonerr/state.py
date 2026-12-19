@@ -53,7 +53,11 @@ class State:
         return plan_id
 
     def plan(self, plan_id):
-        p = self._one("SELECT * FROM plans WHERE id = ?", (plan_id,))
+        """A plan by its own ID, or by the trawlerr request its run made."""
+        p = self._one("SELECT * FROM plans WHERE id = ?", (plan_id,)) or self._one(
+            "SELECT * FROM plans WHERE json_extract(result, '$.trawlerr_request') = ? ORDER BY applied DESC",
+            (plan_id,),
+        )
         if p:
             p["rows"] = json.loads(p["rows"])
             p["result"] = json.loads(p["result"]) if p["result"] else None

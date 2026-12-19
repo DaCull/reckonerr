@@ -120,5 +120,5 @@ def result_report(p, result):
         lines.append("not in the playlist:")
         lines += [f"  {m['n']:>3}. {m['label']}: {m['why']}" for m in result["missing"]]
     if result.get("trawlerr_request"):
-        lines.append(f"(trawlerr request {result['trawlerr_request']})")
+        lines.append(f"(plan {p['id']}, trawlerr request {result['trawlerr_request']}; either ID works with reckonerr)")
     return "\n".join(lines)
