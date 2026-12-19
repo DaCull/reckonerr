@@ -274,3 +274,81 @@ def test_check_config(env, capsys):
     assert cli.main(["--config", cfg, "check-config"]) == 0
     out = capsys.readouterr().out
     assert "trawlerr: 0.3.0" in out and "key for me works (Navidrome user me)" in out
+
+
+def test_subscription_sync_and_schedule(env, capsys):
+    from reckonerr import config, subscriptions
+    from reckonerr.cli import Ctx
+
+    cfg_path, csv, t_state, n_state = env
+    with open(cfg_path, "a") as f:
+        f.write(f'[[subscriptions]]\nsource = "{csv}"\nname = "Rags"\nevery = "hourly"\nunsure = "fetch"\n')
+    ctx = Ctx(config.load(cfg_path))
+    clock = [1_000_000.0]
+
+    def run():
+        subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, now=lambda: clock[0])
+
+    run()
+    first = t_state["requests"][-1]
+    # unsure = "fetch": everything not owned is asked for, with no review holds
+    assert {"mbid": M1} in first and not any(t.get("review") for t in first) and len(first) == 3
+    (pl,) = n_state["playlists"].values()
+    assert pl["name"] == "Rags" and pl["songs"] == ["nd-1", "nd-2"]  # Night Drive and M4 weren't found
+
+    n_requests = len(t_state["requests"])
+    clock[0] += 600
+    run()  # not due yet
+    assert len(t_state["requests"]) == n_requests
+
+    clock[0] += 3600
+    run()  # due again: the two misses wait a day before another search
+    again = t_state["requests"][-1]
+    assert again == [{"mbid": M1}]
+
+    clock[0] += 86400
+    run()
+    assert len(t_state["requests"][-1]) == 3  # retried after a day
+
+    assert cli.main(["--config", cfg_path, "subscriptions"]) == 0
+    out = capsys.readouterr().out
+    assert "Rags (me, hourly): last run" in out and "missing" in out
+
+
+def test_created_for_follows_the_newest(monkeypatch):
+    from reckonerr import sources
+
+    def fake(method, url, params=None, headers=None, **kw):
+        if url.endswith("/playlists/createdfor"):
+
+            def pl(t, d, m):
+                return {"playlist": {"title": t, "date": d, "identifier": f"https://listenbrainz.org/playlist/{m}"}}
+
+            return {
+                "playlists": [
+                    pl(
+                        "Weekly Exploration for me, week of 2026-12-07",
+                        "2026-12-07T00:00:00",
+                        "aaaaaaaa-0000-0000-0000-000000000007",
+                    ),
+                    pl(
+                        "Weekly Exploration for me, week of 2026-12-14",
+                        "2026-12-14T00:00:00",
+                        "aaaaaaaa-0000-0000-0000-000000000014",
+                    ),
+                    pl(
+                        "Weekly Jams for me, week of 2026-12-14",
+                        "2026-12-14T00:00:00",
+                        "aaaaaaaa-0000-0000-0000-0000000000a1",
+                    ),
+                ]
+            }
+        assert url.endswith("/1/playlist/aaaaaaaa-0000-0000-0000-000000000014")
+        return {"playlist": {"title": "x", "track": [{"title": "Maple Leaf Rag", "creator": "Scott Joplin"}]}}
+
+    monkeypatch.setattr(sources, "http_json", fake)
+    src = sources.load("lb:weekly-exploration", lb_user="me")
+    assert src.key == "lb:me:weekly-exploration" and src.title == "Weekly Exploration"
+    assert src.entries[0].title == "Maple Leaf Rag"
+    with pytest.raises(ValueError):
+        sources.load("lb:weekly-exploration")  # no listenbrainz_user

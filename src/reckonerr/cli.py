@@ -1,15 +1,16 @@
-"""Command line: reckonerr import plan|apply|run|show, playlists, check-config, idle."""
+"""Command line: reckonerr import plan|apply|run|review|show, sync, subscriptions, playlists, check-config, serve."""
 
 import argparse
 import contextlib
 import json
+import logging
 import signal
 import sqlite3
 import sys
 import threading
 import time
 
-from . import __version__, config, fetching, importer, sources
+from . import __version__, config, fetching, importer, sources, subscriptions
 from .availability import mmss
 from .clients import Navidrome, Trawlerr
 from .delivery import NavidromePlaylist
@@ -58,7 +59,7 @@ def _progress_fetch():
 
 def cmd_plan(ctx, args, report=True):
     user = ctx.cfg.user(args.user)
-    src = sources.load(args.source, ctx.cfg.listenbrainz.url, user.listenbrainz_token)
+    src = sources.load(args.source, ctx.cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
     name = args.name or src.title
     print(f'planning "{name}" ({len(src.entries)} tracks); nothing is downloaded yet', file=sys.stderr)
     rows = importer.plan(src, ctx.trawlerr, _progress_plan)
@@ -184,12 +185,53 @@ def cmd_check_config(ctx, _args):
     return 1 if bad else 0
 
 
-def cmd_idle(_ctx, _args):
-    """Keep the container up for `docker exec` (scheduled syncs will run here later)."""
+def cmd_serve(ctx, args):
+    """Keep running: subscriptions sync on their schedules (checked every minute), and
+    the container stays up for `docker exec`."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    log = logging.getLogger("reckonerr")
+    log.info("reckonerr %s: %d subscription(s)", __version__, len(ctx.cfg.subscriptions))
     with contextlib.suppress(KeyboardInterrupt):
-        stop.wait()
+        while not stop.is_set():
+            if ctx.cfg.subscriptions:
+                subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome)
+            stop.wait(args.tick)
+
+
+def _pick_subs(ctx, which):
+    subs = ctx.cfg.subscriptions
+    if which:
+        subs = [s for s in subs if which in (s.name, s.source)]
+        if not subs:
+            sys.exit(f"no subscription named {which!r} (see reckonerr subscriptions)")
+    return subs
+
+
+def cmd_sync(ctx, args):
+    """Run subscriptions now, whether or not they're due."""
+    for sub in _pick_subs(ctx, args.which):
+        user = ctx.cfg.user(sub.user or None)
+        print(f"syncing {sub.label} for {user.name}", file=sys.stderr)
+        p, result = subscriptions.sync(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, sub, progress=_progress_fetch())
+        print(importer.result_report(p, result))
+
+
+def cmd_subscriptions(ctx, _args):
+    if not ctx.cfg.subscriptions:
+        print("no subscriptions: add [[subscriptions]] to the config")
+    now = time.time()
+    for sub in ctx.cfg.subscriptions:
+        user = ctx.cfg.user(sub.user or None)
+        last = ctx.state.last_sync(subscriptions.key_of(sub, user))
+        if last:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["last_run"]))
+            nxt = max(0, last["last_run"] + sub.interval_s - now)
+            print(f"{sub.label} ({user.name}, {sub.every}): last run {when}, next in {int(nxt // 60)} min")
+            print(f"    {last['summary']}" + (f"  (plan {last['plan_id']})" if last["plan_id"] else ""))
+        else:
+            print(f"{sub.label} ({user.name}, {sub.every}): not run yet")
 
 
 def main(argv=None):
@@ -230,7 +272,14 @@ def main(argv=None):
     sub.add_parser("check-config", help="check settings, trawlerr and each user's Navidrome key").set_defaults(
         fn=cmd_check_config
     )
-    sub.add_parser("idle", help="keep the container running").set_defaults(fn=cmd_idle)
+    for name in ("serve", "idle"):
+        p = sub.add_parser(name, help="keep running and sync subscriptions on schedule")
+        p.add_argument("--tick", type=float, default=60.0, help=argparse.SUPPRESS)
+        p.set_defaults(fn=cmd_serve)
+    p = sub.add_parser("sync", help="run subscriptions now")
+    p.add_argument("which", nargs="?", help="a subscription's name or source (default: all)")
+    p.set_defaults(fn=cmd_sync)
+    sub.add_parser("subscriptions", help="list subscriptions and their last runs").set_defaults(fn=cmd_subscriptions)
 
     args = ap.parse_args(argv)
     cfg = config.load(args.config)

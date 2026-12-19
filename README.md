@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.2, personal use. One bot so far: **import**.
+Status: v0.3, personal use. One bot so far: **import**, run by hand or on a schedule.
 
 ## Import
 
@@ -51,6 +51,29 @@ placeholder names:
 
 Other commands: `reckonerr import show <plan>`, `reckonerr playlists`,
 `reckonerr check-config` (checks trawlerr and each user's Navidrome key).
+
+## Subscriptions
+
+A subscription re-imports a source on a schedule, unattended, into the same
+playlist each time. Good sources are ListenBrainz playlists that change: someone's
+public playlist, or the ones ListenBrainz makes for you each week.
+
+```toml
+[[subscriptions]]
+source = "https://listenbrainz.org/playlist/<playlist mbid>"
+every = "daily"            # hourly, daily, weekly, or e.g. 6h (never more often than hourly)
+
+[[subscriptions]]
+source = "lb:weekly-exploration"   # also lb:weekly-jams, lb:daily-jams: always the newest one
+every = "daily"
+unsure = "skip"            # unsure tracks: fetch, review or skip (default: as [import])
+```
+
+The `lb:` kinds need the user's `listenbrainz_user`. Each run follows the
+`[import]` policy; tracks that couldn't be found are searched again at most once a
+day. `reckonerr subscriptions` shows each one's last run; `reckonerr sync [name]`
+runs them now. The container's default command, `reckonerr serve`, runs them on
+schedule.
 
 ## How it's built
 

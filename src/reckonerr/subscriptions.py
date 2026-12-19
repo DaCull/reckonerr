@@ -1,0 +1,83 @@
+"""Subscriptions: playlist sources re-imported on a schedule, unattended.
+
+Each run is an import (plan, then apply by the [import] policy, with the
+subscription's own say over unsure tracks). Tracks that couldn't be found are
+retried at most once a day, so a missing track doesn't mean a Soulseek search
+every hour."""
+
+import logging
+import time
+
+from . import importer, sources
+from .availability import ready
+from .delivery import NavidromePlaylist
+
+log = logging.getLogger("reckonerr")
+MISS_RETRY_S = 86400
+UNSURE = ("likely", "doubtful", "name only")
+
+
+def key_of(sub, user):
+    return f"{user.name}|{sub.source}"
+
+
+def policy_for(cfg, sub):
+    policy = cfg.import_.policy()
+    if sub.unsure:
+        policy.update(dict.fromkeys(UNSURE, sub.unsure))
+    return policy
+
+
+def label(row):
+    e = row["entry"]
+    return f"{e['artist']} - {e['title']}".lower()
+
+
+def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None):
+    """One run of one subscription; returns (plan, result)."""
+    user = cfg.user(sub.user or None)
+    src = sources.load(sub.source, cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
+    name = sub.name or src.title
+    rows = importer.plan(src, trawlerr)
+    plan_id = state.save_plan(user.name, src, name, rows)
+    p = state.plan(plan_id)
+    t = now()
+    skip = {r["n"] for r in rows if not ready(r) and state.recent_miss(user.name, src.key, label(r), t, MISS_RETRY_S)}
+    delivery = NavidromePlaylist(navidrome_for(user), state, user)
+    result = importer.apply(p, trawlerr, delivery, state, policy=policy_for(cfg, sub), skip=skip, progress=progress)
+    missing = {m["n"] for m in result["missing"]}
+    for r in rows:
+        if r["n"] in missing:
+            state.note_miss(user.name, src.key, label(r), t)
+        elif r["n"] not in skip:
+            state.clear_miss(user.name, src.key, label(r))
+    summary = (
+        f"{result['tracks_in_playlist']}/{len(rows)} in playlist, {len(result['fetched'])} fetched, "
+        f"{len(result['waiting'])} waiting for review, {len(result['missing'])} missing, "
+        f"{len(skip)} retried later"
+    )
+    state.record_sync(key_of(sub, user), t, plan_id, summary)
+    return p, result
+
+
+def due(cfg, state, now):
+    for sub in cfg.subscriptions:
+        user = cfg.user(sub.user or None)
+        last = state.last_sync(key_of(sub, user))
+        if not last or now - last["last_run"] >= sub.interval_s:
+            yield sub
+
+
+def run_due(cfg, trawlerr, state, navidrome_for, now=time.time):
+    """Run every subscription that's due; errors are logged, and a failed run waits
+    for its next turn like a good one (no retry storms)."""
+    for sub in list(due(cfg, state, now())):
+        user = cfg.user(sub.user or None)
+        try:
+            p, result = sync(cfg, trawlerr, state, navidrome_for, sub, now=now)
+            log.info("synced %s for %s: %s", sub.label, user.name, state.last_sync(key_of(sub, user))["summary"])
+            if result["waiting"]:
+                log.info("  %d tracks wait for review: reckonerr import review %s", len(result["waiting"]), p["id"])
+        except Exception as e:  # noqa: BLE001 - one bad source shouldn't stop the others
+            log.warning("sync of %s for %s failed: %s", sub.label, user.name, e)
+            state.record_sync(key_of(sub, user), now(), None, f"failed: {e}")

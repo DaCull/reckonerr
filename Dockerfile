@@ -9,4 +9,4 @@ ENV RECKONERR_CONFIG=/config/reckonerr.toml PYTHONUNBUFFERED=1
 VOLUME /config
 WORKDIR /config
 ENTRYPOINT ["reckonerr"]
-CMD ["idle"]
+CMD ["serve"]

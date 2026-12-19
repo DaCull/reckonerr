@@ -29,3 +29,12 @@ database = "/config/reckonerr.db"
 name = "me"
 navidrome_api_key = ""
 listenbrainz_token = ""      # optional: lets reckonerr read their private ListenBrainz playlists
+listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploration and friends
+
+# Playlists re-imported on a schedule by `reckonerr serve` (the container's default).
+# [[subscriptions]]
+# source = "https://listenbrainz.org/playlist/<playlist mbid>"   # or lb:weekly-exploration
+# every = "daily"           # hourly, daily, weekly, 6h, 2d ... (never more often than hourly)
+# name = ""                 # playlist name (default: from the source)
+# user = ""                 # whose playlist (default: the only user)
+# unsure = ""               # fetch, review or skip unsure tracks (default: as [import])

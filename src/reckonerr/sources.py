@@ -39,8 +39,20 @@ class Source:
     entries: list = field(default_factory=list)
 
 
-def load(ref, lb_url="https://api.listenbrainz.org", lb_token=""):
-    """A Source from a file path, a ListenBrainz playlist URL, or lb:<playlist mbid>."""
+CREATED_FOR = {  # lb:<kind> -> how ListenBrainz titles them
+    "weekly-exploration": "weekly exploration",
+    "weekly-jams": "weekly jams",
+    "daily-jams": "daily jams",
+}
+
+
+def load(ref, lb_url="https://api.listenbrainz.org", lb_token="", lb_user=""):
+    """A Source from a file path, a ListenBrainz playlist URL, lb:<playlist mbid>, or
+    lb:weekly-exploration / lb:weekly-jams / lb:daily-jams (the newest one ListenBrainz
+    made for lb_user: a new playlist each time, so the key stays the same)."""
+    kind = ref.strip().lower().removeprefix("lb:") if ref.strip().lower().startswith("lb:") else None
+    if kind in CREATED_FOR:
+        return created_for(kind, lb_url, lb_user, ref)
     m = LB_PLAYLIST.search(ref) or (re.fullmatch(r"lb:([0-9a-f-]{36})", ref.strip(), re.IGNORECASE))
     if m:
         return listenbrainz(m.group(1).lower(), lb_url, lb_token, ref)
@@ -186,3 +198,22 @@ def listenbrainz(playlist_mbid, lb_url, token, ref):
     if not entries:
         raise ValueError(f"ListenBrainz playlist {playlist_mbid} has no tracks")
     return Source(title or f"ListenBrainz {playlist_mbid[:8]}", f"lb:{playlist_mbid}", ref, entries)
+
+
+def created_for(kind, lb_url, lb_user, ref):
+    if not lb_user:
+        raise ValueError(f"{ref} needs the user's listenbrainz_user in the config")
+    data = http_json("GET", f"{lb_url.rstrip('/')}/1/user/{lb_user}/playlists/createdfor", params={"count": 100})
+    want = CREATED_FOR[kind]
+    found = []
+    for item in (data or {}).get("playlists") or []:
+        pl = item.get("playlist") or item
+        title = pl.get("title") or ""
+        m = MBID.search(str(pl.get("identifier") or ""))
+        if m and title.lower().startswith(want):
+            found.append((pl.get("date") or "", m.group(0).lower(), title))
+    if not found:
+        raise ValueError(f"ListenBrainz hasn't made a {want.title()} playlist for {lb_user} yet")
+    _date, mbid, title = max(found)
+    src = listenbrainz(mbid, lb_url, "", ref)
+    return Source(want.title(), f"lb:{lb_user}:{kind}", ref, src.entries)

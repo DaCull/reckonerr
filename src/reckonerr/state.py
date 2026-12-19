@@ -12,6 +12,13 @@ CREATE TABLE IF NOT EXISTS plans (
     name TEXT NOT NULL, created REAL NOT NULL, rows TEXT NOT NULL,
     applied REAL, result TEXT
 );
+CREATE TABLE IF NOT EXISTS syncs (
+    key TEXT PRIMARY KEY, last_run REAL NOT NULL, plan_id TEXT, summary TEXT
+);
+CREATE TABLE IF NOT EXISTS misses (
+    user TEXT NOT NULL, source_key TEXT NOT NULL, label TEXT NOT NULL, last_try REAL NOT NULL,
+    PRIMARY KEY (user, source_key, label)
+);
 CREATE TABLE IF NOT EXISTS playlists (
     user TEXT NOT NULL, source_key TEXT NOT NULL, playlist_id TEXT NOT NULL,
     name TEXT NOT NULL, updated REAL NOT NULL, PRIMARY KEY (user, source_key)
@@ -78,3 +85,28 @@ class State:
         with self.lock:
             sql = "SELECT * FROM playlists" + (" WHERE user = ?" if user else "") + " ORDER BY updated DESC"
             return [dict(r) for r in self.conn.execute(sql, (user,) if user else ())]
+
+    # -- subscriptions ---------------------------------------------------------
+    def last_sync(self, key):
+        return self._one("SELECT * FROM syncs WHERE key = ?", (key,))
+
+    def record_sync(self, key, when, plan_id, summary):
+        self._exec(
+            "INSERT OR REPLACE INTO syncs (key, last_run, plan_id, summary) VALUES (?, ?, ?, ?)",
+            (key, when, plan_id, summary),
+        )
+
+    def recent_miss(self, user, source_key, label, now, within_s):
+        r = self._one(
+            "SELECT last_try FROM misses WHERE user = ? AND source_key = ? AND label = ?", (user, source_key, label)
+        )
+        return bool(r) and now - r["last_try"] < within_s
+
+    def note_miss(self, user, source_key, label, when):
+        self._exec(
+            "INSERT OR REPLACE INTO misses (user, source_key, label, last_try) VALUES (?, ?, ?, ?)",
+            (user, source_key, label, when),
+        )
+
+    def clear_miss(self, user, source_key, label):
+        self._exec("DELETE FROM misses WHERE user = ? AND source_key = ? AND label = ?", (user, source_key, label))
