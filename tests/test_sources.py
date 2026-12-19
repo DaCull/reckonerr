@@ -87,3 +87,20 @@ def test_bad_inputs(tmp_path):
     f.write_text("nothing here\n")
     with pytest.raises(ValueError):
         sources.load(str(f))
+
+
+def test_import_policy_config(tmp_path):
+    from reckonerr import config
+
+    f = tmp_path / "c.toml"
+    f.write_text('[import]\nlikely = "fetch"\nname_only = "skip"\n[[users]]\nname = "me"\nnavidrome_api_key = "k"\n')
+    cfg = config.load(str(f))
+    assert cfg.import_.policy() == {
+        "exact": "fetch",
+        "good": "fetch",
+        "likely": "fetch",
+        "doubtful": "review",
+        "name only": "skip",
+    }
+    f.write_text('[import]\nexact = "maybe"\n')
+    assert any("must be fetch, review or skip" in p for p in config.problems(config.load(str(f))))

@@ -11,6 +11,15 @@ url = "http://navidrome:4533"
 [listenbrainz]
 url = "https://api.listenbrainz.org"
 
+# What `import run` does at each confidence: fetch, review (held in trawlerr until
+# you answer with `reckonerr import review`) or skip. `import apply` fetches everything.
+[import]
+exact = "fetch"
+good = "fetch"
+likely = "review"
+doubtful = "review"
+name_only = "review"
+
 [state]
 database = "/config/reckonerr.db"
 

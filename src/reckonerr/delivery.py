@@ -1,0 +1,29 @@
+"""Delivery layer: where a bot's tracks end up. Today a Navidrome playlist; a live
+session queue will be another delivery with the same shape."""
+
+import time
+
+
+class Delivery:
+    def publish(self, key, name, song_ids, note):
+        """Make the destination hold exactly these songs, in order; return its ID."""
+        raise NotImplementedError
+
+
+class NavidromePlaylist(Delivery):
+    """A playlist owned by one user, kept in place across runs (same ID, so the
+    user's apps keep following it)."""
+
+    def __init__(self, navidrome, state, user, now=time.time):
+        self.nav, self.state, self.user, self.now = navidrome, state, user, now
+
+    def publish(self, key, name, song_ids, note):
+        known = self.state.playlist_for(self.user.name, key)
+        if known and self.nav.exists(known["playlist_id"]):
+            playlist_id = self.nav.replace(known["playlist_id"], song_ids)
+        else:
+            playlist_id = self.nav.create(name, song_ids)
+        stamp = time.strftime("%Y-%m-%d", time.localtime(self.now()))
+        self.nav.describe(playlist_id, f"{note} Updated {stamp}.")
+        self.state.remember_playlist(self.user.name, key, playlist_id, name)
+        return playlist_id

@@ -24,6 +24,28 @@ class ListenBrainz:
 
 
 @dataclass
+class Import:
+    """What `import run` does with a track at each confidence: fetch it, hold it for
+    your review in trawlerr, or skip it. (`import apply` fetches everything: you've
+    seen the plan.)"""
+
+    exact: str = "fetch"
+    good: str = "fetch"
+    likely: str = "review"
+    doubtful: str = "review"
+    name_only: str = "review"
+
+    def policy(self):
+        return {
+            "exact": self.exact,
+            "good": self.good,
+            "likely": self.likely,
+            "doubtful": self.doubtful,
+            "name only": self.name_only,
+        }
+
+
+@dataclass
 class State:
     database: str = "/config/reckonerr.db"
 
@@ -41,6 +63,7 @@ class Config:
     navidrome: Navidrome = field(default_factory=Navidrome)
     listenbrainz: ListenBrainz = field(default_factory=ListenBrainz)
     state: State = field(default_factory=State)
+    import_: Import = field(default_factory=Import)
     users: list = field(default_factory=list)
 
     def user(self, name=None):
@@ -70,7 +93,7 @@ def load(path=None):
                     raise ValueError(f"[[users]] entries need a name; unknown keys: {sorted(unknown)}")
                 cfg.users.append(User(**u))
             continue
-        target = getattr(cfg, section, None)
+        target = getattr(cfg, "import_" if section == "import" else section, None)
         if target is None:
             raise ValueError(f"unknown config section [{section}] in {path}")
         for key, value in values.items():
@@ -90,6 +113,9 @@ def problems(cfg):
     for u in cfg.users:
         if not u.navidrome_api_key:
             out.append(f"users {u.name!r}: navidrome_api_key (from their Navidrome account)")
+    for conf, action in cfg.import_.policy().items():
+        if action not in ("fetch", "review", "skip"):
+            out.append(f"import: {conf!r} must be fetch, review or skip (not {action!r})")
     names = [u.name for u in cfg.users]
     if len(set(names)) != len(names):
         out.append("user names must be unique")

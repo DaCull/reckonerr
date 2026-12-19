@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.1, personal use. One bot so far: **import**.
+Status: v0.2, personal use. One bot so far: **import**.
 
 ## Import
 
@@ -27,8 +27,16 @@ Two steps, so nothing downloads until you've looked:
 reckonerr import plan "Road Trip.csv"     # works out every track; downloads nothing
 reckonerr import apply 3f9c2a1b           # fetch what's missing, build the playlist
 reckonerr import apply 3f9c2a1b --skip 4,9   # ...leaving out tracks you don't want
-reckonerr import run "Road Trip.csv"      # both at once, when the plans have stopped surprising you
+reckonerr import run "Road Trip.csv"      # both at once: sure tracks fetched, unsure ones held for review
+reckonerr import review 3f9c2a1b          # answer the held tracks; the playlist catches up
 ```
+
+`apply` fetches everything you didn't skip (you've seen the plan). `run` follows the
+`[import]` policy: by default **exact** and **good** matches are fetched, and
+**likely**, **doubtful** and **name only** ones wait in trawlerr's review, which
+`import review` walks you through (pick another file, another recording, cancel, or
+leave it). Unanswered reviews expire after an hour. Each confidence can be set to
+`fetch`, `review` or `skip`.
 
 The plan lists each track as already yours or to fetch, with how sure the match
 is: **exact** (ISRC or MusicBrainz ID), **good** (by name, length matches),
@@ -43,6 +51,13 @@ placeholder names:
 
 Other commands: `reckonerr import show <plan>`, `reckonerr playlists`,
 `reckonerr check-config` (checks trawlerr and each user's Navidrome key).
+
+## How it's built
+
+Three layers, shared by every bot to come: **availability** (which recording a
+wanted track is, whether it's already playable, how sure the match is),
+**fetching** (asking trawlerr, by policy) and **delivery** (where the tracks end up:
+a Navidrome playlist today, a live session queue later).
 
 ## Users
 

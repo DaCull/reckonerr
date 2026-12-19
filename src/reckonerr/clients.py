@@ -36,6 +36,11 @@ class Trawlerr:
         body = {"client": client, "review": review, "tracks": tracks}
         return http_json("POST", self.url + "/api/v1/requests", headers=self.headers, body=body)["id"]
 
+    def decide(self, job_id, track, body):
+        """Answer a track waiting in review (accept, pick, another, retry, cancel) or reject a fetched one."""
+        url = f"{self.url}/api/v1/requests/{job_id}/tracks/{track}"
+        return http_json("POST", url, headers=self.headers, body=body)
+
     def status(self, job_id):
         return self._get(f"/api/v1/requests/{job_id}")
 

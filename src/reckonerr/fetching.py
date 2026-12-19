@@ -1,0 +1,75 @@
+"""Fetching layer: ask trawlerr for what isn't playable yet, by policy, and read back
+what each wanted track became."""
+
+from .availability import CONFIDENCES, ready
+
+ACTIONS = ("fetch", "review", "skip")
+FETCH_ALL = dict.fromkeys(CONFIDENCES, "fetch")  # an approved plan: fetch everything not skipped
+
+
+def track_request(row, review=False):
+    """What to ask trawlerr for: the exact recording when known, else the names."""
+    rec, e = row.get("recording") or {}, row["entry"]
+    if rec.get("mbid"):
+        req = {"mbid": rec["mbid"]}
+    else:
+        req = {"artist": e["artist"], "title": e["title"]}
+        for k in ("album", "length", "isrc"):
+            if e.get(k):
+                req[k] = e[k]
+    if review:
+        req["review"] = True
+    return req
+
+
+def action_for(row, policy):
+    if row["skip"] or ready(row):
+        return None
+    return policy.get(row["confidence"], "review")
+
+
+def fetch(rows, trawlerr, policy, progress=lambda st: None):
+    """One trawlerr request for every row that needs fetching or review. Returns the
+    mapping row number -> [request id, track index], and rows the policy skipped."""
+    send, skipped = [], []
+    for r in rows:
+        act = action_for(r, policy)
+        if act == "skip":
+            skipped.append(r["n"])
+        elif act in ("fetch", "review"):
+            send.append((r, act == "review"))
+    if not send:
+        return {}, skipped
+    job_id = trawlerr.request([track_request(r, review) for r, review in send])
+    trawlerr.wait(job_id, progress)
+    return {str(r["n"]): [job_id, i] for i, (r, _) in enumerate(send)}, skipped
+
+
+def tracks(mapping, trawlerr):
+    """trawlerr's current status for each mapped row: {row number: track}."""
+    statuses, out = {}, {}
+    for n, (job, idx) in mapping.items():
+        if job not in statuses:
+            statuses[job] = trawlerr.status(job)
+        out[int(n)] = statuses[job]["tracks"][idx]
+    return out
+
+
+def outcome(rows, current, skipped_by_policy=()):
+    """Song IDs in source order, plus what was fetched, is missing or still waiting."""
+    ids, fetched, missing, waiting = [], [], [], []
+    for r in rows:
+        if r["skip"] or r["n"] in skipped_by_policy:
+            continue
+        t = current.get(r["n"])
+        song = r.get("navidrome_id") if t is None else t.get("navidrome_id")
+        if song:
+            ids.append(song)
+            if t and t["state"] == "fetched":
+                fetched.append(r["n"])
+        elif t and t["state"] == "awaiting_review":
+            waiting.append(r["n"])
+        else:
+            why = (t or {}).get("reason") or (t or {}).get("state") or "no Navidrome ID"
+            missing.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
+    return ids, fetched, missing, waiting

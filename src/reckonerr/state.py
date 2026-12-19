@@ -52,8 +52,16 @@ class State:
             p["result"] = json.loads(p["result"]) if p["result"] else None
         return p
 
-    def mark_applied(self, plan_id, result):
-        self._exec("UPDATE plans SET applied = ?, result = ? WHERE id = ?", (time.time(), json.dumps(result), plan_id))
+    def mark_applied(self, plan_id, result, rows=None):
+        if rows is None:
+            self._exec(
+                "UPDATE plans SET applied = ?, result = ? WHERE id = ?", (time.time(), json.dumps(result), plan_id)
+            )
+        else:
+            self._exec(
+                "UPDATE plans SET applied = ?, result = ?, rows = ? WHERE id = ?",
+                (time.time(), json.dumps(result), json.dumps(rows), plan_id),
+            )
 
     def playlist_for(self, user, source_key):
         return self._one("SELECT * FROM playlists WHERE user = ? AND source_key = ?", (user, source_key))

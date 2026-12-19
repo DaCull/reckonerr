@@ -25,7 +25,7 @@ def serve(handler):
 
 
 def fake_trawlerr():
-    state = {"requests": []}
+    state = {"requests": [], "decisions": {}}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -78,15 +78,67 @@ def fake_trawlerr():
                 return self._send(200, {"in_library": False})
             job = int(url.path.rsplit("/", 1)[-1])
             tracks = []
-            for t in state["requests"][job]:
-                if t.get("mbid") == M1:
-                    tracks.append({"state": "fetched", "navidrome_id": "nd-1", "request": t})
+            for i, t in enumerate(state["requests"][job]):
+                decision = state["decisions"].get((job, i))
+                song = {M1: "nd-1", M4: "nd-4"}.get(t.get("mbid")) or (
+                    "nd-3" if t.get("title") == "Night Drive" else None
+                )
+                if decision and decision["action"] == "accept":
+                    tracks.append({"n": i, "state": "fetched", "navidrome_id": song, "request": t})
+                elif t.get("review"):
+                    review = {
+                        "expires_at": 2e9,
+                        "note": "",
+                        "alternatives": [],
+                        "candidates": [
+                            {
+                                "candidate": 0,
+                                "user": "u",
+                                "file": "x.flac",
+                                "format": "FLAC",
+                                "length": 238,
+                                "length_matches": None,
+                                "free_slot": True,
+                                "queue": 0,
+                                "speed": 1,
+                            }
+                        ],
+                    }
+                    tracks.append(
+                        {
+                            "n": i,
+                            "state": "awaiting_review",
+                            "review": review,
+                            "request": t,
+                            "recording": {"artist": t.get("artist"), "title": t.get("title")},
+                        }
+                    )
+                elif t.get("mbid") == M1:
+                    tracks.append({"n": i, "state": "fetched", "navidrome_id": "nd-1", "request": t})
                 else:
-                    tracks.append({"state": "not_found", "reason": "no matching file on Soulseek", "request": t})
-            return self._send(200, {"id": str(job), "done": True, "settled": True, "progress": "x", "tracks": tracks})
+                    tracks.append(
+                        {"n": i, "state": "not_found", "reason": "no matching file on Soulseek", "request": t}
+                    )
+            settled = all(t["state"] != "working" for t in tracks)
+            done = all(t["state"] in ("fetched", "not_found") for t in tracks)
+            return self._send(
+                200,
+                {
+                    "id": str(job),
+                    "done": done,
+                    "settled": settled,
+                    "progress": "x",
+                    "needs_review": [t["n"] for t in tracks if t["state"] == "awaiting_review"],
+                    "tracks": tracks,
+                },
+            )
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            parts = self.path.strip("/").split("/")
+            if parts[-2:-1] == ["tracks"]:  # /api/v1/requests/<job>/tracks/<n>
+                state["decisions"][(int(parts[3]), int(parts[5]))] = body
+                return self._send(202, {"id": parts[3]})
             state["requests"].append(body["tracks"])
             return self._send(202, {"id": str(len(state["requests"]) - 1)})
 
@@ -154,7 +206,16 @@ def env(tmp_path, monkeypatch):
     n_srv.shutdown()
 
 
-def test_plan_then_apply(env, capsys):
+def cli_last_plan(cfg):
+    import sqlite3
+    import tomllib
+
+    with open(cfg, "rb") as f:
+        db = tomllib.load(f)["state"]["database"]
+    return sqlite3.connect(db).execute("SELECT id FROM plans ORDER BY created DESC LIMIT 1").fetchone()[0]
+
+
+def test_plan_then_apply(env, capsys, monkeypatch):
     cfg, csv, t_state, n_state = env
     cli.main(["--config", cfg, "import", "plan", csv, "--json"])
     p = json.loads(capsys.readouterr().out)
@@ -186,10 +247,23 @@ def test_plan_then_apply(env, capsys):
     with pytest.raises(SystemExit):
         cli.main(["--config", cfg, "import", "apply", p["id"]])  # already applied
     cli.main(["--config", cfg, "import", "run", csv, "--json"])
+    again = json.loads(capsys.readouterr().out)
+    # run: sure tracks fetched, unsure ones (name only, doubtful) held for review
+    sent = t_state["requests"][1]
+    assert sent[0] == {"mbid": M1} and all(t.get("review") for t in sent[1:]) and len(sent) == 3
+    assert again["waiting"] == [3, 4] and again["playlist_id"] == result["playlist_id"]
+    assert len(n_state["playlists"]) == 1 and n_state["playlists"][result["playlist_id"]]["songs"] == ["nd-1", "nd-2"]
+
+    # review: accept the first, leave the second waiting; the playlist catches up
+    answers = iter(["", "s"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    run_id = cli_last_plan(cfg)
+    cli.main(["--config", cfg, "import", "review", run_id])
     out = capsys.readouterr().out
-    again = json.loads(out[out.index("\n{") :])
-    assert again["playlist_id"] == result["playlist_id"] and len(n_state["playlists"]) == 1
-    assert n_state["playlists"][result["playlist_id"]]["songs"] == ["nd-1", "nd-2"]
+    assert "waiting for your review" in out and "4. Scott Joplin - The Entertainer" in out
+    assert t_state["decisions"] == {(1, 1): {"action": "accept"}}
+    assert n_state["playlists"][result["playlist_id"]]["songs"] == ["nd-1", "nd-2", "nd-3"]
 
     cli.main(["--config", cfg, "playlists"])
     assert '"Ragtime Night"' in capsys.readouterr().out

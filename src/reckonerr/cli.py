@@ -7,9 +7,12 @@ import signal
 import sqlite3
 import sys
 import threading
+import time
 
-from . import __version__, config, importer, sources
+from . import __version__, config, fetching, importer, sources
+from .availability import mmss
 from .clients import Navidrome, Trawlerr
+from .delivery import NavidromePlaylist
 from .state import State
 
 
@@ -53,7 +56,7 @@ def _progress_fetch():
     return show
 
 
-def cmd_plan(ctx, args):
+def cmd_plan(ctx, args, report=True):
     user = ctx.cfg.user(args.user)
     src = sources.load(args.source, ctx.cfg.listenbrainz.url, user.listenbrainz_token)
     name = args.name or src.title
@@ -61,7 +64,8 @@ def cmd_plan(ctx, args):
     rows = importer.plan(src, ctx.trawlerr, _progress_plan)
     plan_id = ctx.state.save_plan(user.name, src, name, rows)
     p = ctx.state.plan(plan_id)
-    print(json.dumps(p, indent=2) if args.json else importer.plan_report(p))
+    if report:
+        print(json.dumps(p, indent=2) if args.json else importer.plan_report(p))
     return p
 
 
@@ -74,10 +78,15 @@ def cmd_show(ctx, args):
         print("\napplied:\n" + importer.result_report(p, p["result"]))
 
 
-def _apply(ctx, p, skip, as_json):
+def _delivery(ctx, user):
+    return NavidromePlaylist(ctx.navidrome(user), ctx.state, user)
+
+
+def _apply(ctx, p, skip, as_json, policy):
     user = ctx.cfg.user(p["user"])
-    nav = ctx.navidrome(user)
-    result = importer.apply(p, ctx.trawlerr, nav, ctx.state, user, skip=skip, progress=_progress_fetch())
+    result = importer.apply(
+        p, ctx.trawlerr, _delivery(ctx, user), ctx.state, policy=policy, skip=skip, progress=_progress_fetch()
+    )
     print(json.dumps(result, indent=2) if as_json else importer.result_report(p, result))
 
 
@@ -88,15 +97,61 @@ def cmd_apply(ctx, args):
     if p["applied"] and not args.again:
         sys.exit(f"plan {args.plan} was already applied; make a new plan, or use --again")
     skip = {int(x) for x in args.skip.split(",") if x.strip()} if args.skip else set()
-    _apply(ctx, p, skip, args.json)
+    policy = ctx.cfg.import_.policy() if args.when_sure else fetching.FETCH_ALL
+    _apply(ctx, p, skip, args.json, policy)
 
 
 def cmd_run(ctx, args):
-    """Plan and apply in one go: for when the plans have stopped surprising you."""
+    """Plan and apply in one go, by the [import] policy: sure tracks are fetched,
+    unsure ones wait for `import review` (or are skipped), as configured."""
     args_json, args.json = args.json, False
-    p = cmd_plan(ctx, args)
+    p = cmd_plan(ctx, args, report=False)
+    _apply(ctx, p, set(), args_json, ctx.cfg.import_.policy())
+
+
+def ask_review(row, track):
+    """One answer from the keyboard for a track waiting in trawlerr's review."""
+    e, r = row["entry"], track["review"]
+    rec = track.get("recording") or {}
+    until = time.strftime("%H:%M", time.localtime(r["expires_at"]))
+    print(f"\n{row['n']:>3}. {e['artist']} - {e['title']} {mmss(e.get('length'))}  (answer by {until})")
+    print(f"     why it's waiting: {row['why']}")
+    ident = "identified" if rec.get("identified") else "not on MusicBrainz"
+    print(f"     trawlerr's pick ({ident}): {rec.get('artist')} - {rec.get('title')} {mmss(rec.get('length'))}")
+    alts = [a for a in r.get("alternatives") or [] if not a.get("chosen")]
+    for i, a in enumerate(alts):
+        note = f" ({a['disambiguation']})" if a.get("disambiguation") else ""
+        print(f"       m{i}) {a['title']}{note} [{a.get('album') or '?'}] {mmss(a.get('length'))}")
+    for c in r["candidates"]:
+        ok = {True: "length ok", False: "LENGTH DIFFERS", None: "length ?"}[c["length_matches"]]
+        print(f"       {c['candidate']}) {c['format']:<7} {mmss(c['length'])} {ok:<14} {c['file']}")
+    n = len(r["candidates"])
+    while True:
+        a = input("     [Enter] accept, 0-9 file, n next, m0.. recording, c cancel, s leave it: ").strip().lower()
+        if a == "":
+            return {"action": "accept"}
+        if a.isdigit() and int(a) < n:
+            return {"action": "pick", "candidate": int(a)}
+        if a == "n":
+            return {"action": "another"}
+        if a.startswith("m") and a[1:].isdigit() and int(a[1:]) < len(alts):
+            return {"action": "retry", "mbid": alts[int(a[1:])]["mbid"]}
+        if a == "c":
+            return {"action": "cancel"}
+        if a == "s":
+            return None
+
+
+def cmd_review(ctx, args):
+    p = ctx.state.plan(args.plan)
+    if not p or not p.get("result"):
+        sys.exit(f"no applied plan {args.plan}")
+    if not sys.stdin.isatty():
+        sys.exit("review asks you questions: run it in a terminal (docker exec -it reckonerr reckonerr ...)")
+    user = ctx.cfg.user(p["user"])
+    result = importer.review(p, ctx.trawlerr, _delivery(ctx, user), ctx.state, ask_review, progress=_progress_fetch())
     print()
-    _apply(ctx, p, set(), args_json)
+    print(importer.result_report(p, result))
 
 
 def cmd_playlists(ctx, args):
@@ -146,7 +201,7 @@ def main(argv=None):
     imp = sub.add_parser("import", help="import a playlist into Navidrome").add_subparsers(dest="action", required=True)
     for name, fn, helptext in (
         ("plan", cmd_plan, "work out every track; downloads nothing"),
-        ("run", cmd_run, "plan and apply in one go"),
+        ("run", cmd_run, "plan and apply in one go: sure tracks fetched, unsure ones per [import]"),
     ):
         p = imp.add_parser(name, help=helptext)
         p.add_argument("source", help="Exportify CSV, JSPF, M3U, text file, or a ListenBrainz playlist URL")
@@ -158,8 +213,12 @@ def main(argv=None):
     p.add_argument("plan")
     p.add_argument("--skip", help="track numbers to leave out, e.g. 3,7")
     p.add_argument("--again", action="store_true", help="apply a plan that was already applied")
+    p.add_argument("--when-sure", action="store_true", help="unsure tracks follow the [import] policy, as in run")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_apply)
+    p = imp.add_parser("review", help="answer tracks waiting for your review, then update the playlist")
+    p.add_argument("plan")
+    p.set_defaults(fn=cmd_review)
     p = imp.add_parser("show", help="show a plan (and its result, if applied)")
     p.add_argument("plan")
     p.add_argument("--json", action="store_true")
