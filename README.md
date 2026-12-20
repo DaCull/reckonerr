@@ -69,6 +69,13 @@ every = "daily"
 unsure = "skip"            # unsure tracks: fetch, review or skip (default: as [import])
 ```
 
+Unsure tracks a subscription holds for review wait 48 hours by default, then are
+skipped (searched again at the next day's retry); `[review]` sets the defaults, and a
+user or subscription can set its own `review_hours` and `on_timeout` (`expire`,
+`accept` trawlerr's pick, or `skip`). Runs you start yourself wait an hour. A track
+still waiting from the previous run isn't asked about again; it carries over, and
+`reckonerr import review` on the newest run answers it.
+
 The `lb:` kinds need the user's `listenbrainz_user`. Each run follows the
 `[import]` policy; tracks that couldn't be found are searched again at most once a
 day. `reckonerr subscriptions` shows each one's last run; `reckonerr sync [name]`

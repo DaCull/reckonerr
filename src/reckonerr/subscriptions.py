@@ -28,9 +28,7 @@ def policy_for(cfg, sub):
     return policy
 
 
-def label(row):
-    e = row["entry"]
-    return f"{e['artist']} - {e['title']}".lower()
+label = importer.label
 
 
 def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None):
@@ -44,7 +42,16 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
     t = now()
     skip = {r["n"] for r in rows if not ready(r) and state.recent_miss(user.name, src.key, label(r), t, MISS_RETRY_S)}
     delivery = NavidromePlaylist(navidrome_for(user), state, user)
-    result = importer.apply(p, trawlerr, delivery, state, policy=policy_for(cfg, sub), skip=skip, progress=progress)
+    result = importer.apply(
+        p,
+        trawlerr,
+        delivery,
+        state,
+        policy=policy_for(cfg, sub),
+        skip=skip,
+        progress=progress,
+        settings=cfg.review_for(sub),
+    )
     missing = {m["n"] for m in result["missing"]}
     for r in rows:
         if r["n"] in missing:

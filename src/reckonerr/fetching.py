@@ -28,21 +28,28 @@ def action_for(row, policy):
     return policy.get(row["confidence"], "review")
 
 
-def fetch(rows, trawlerr, policy, progress=lambda st: None):
+def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None):
     """One trawlerr request for every row that needs fetching or review. Returns the
-    mapping row number -> [request id, track index], and rows the policy skipped."""
+    mapping row number -> [request id, track index], and rows the policy skipped.
+    carry: rows still waiting in an earlier run's review ({row: [request, index]}),
+    which aren't asked for again."""
+    carry = carry or {}
     send, skipped = [], []
     for r in rows:
+        if r["n"] in carry:
+            continue
         act = action_for(r, policy)
         if act == "skip":
             skipped.append(r["n"])
         elif act in ("fetch", "review"):
             send.append((r, act == "review"))
+    mapping = {str(n): list(v) for n, v in carry.items()}
     if not send:
-        return {}, skipped
-    job_id = trawlerr.request([track_request(r, review) for r, review in send])
+        return mapping, skipped
+    job_id = trawlerr.request([track_request(r, review) for r, review in send], settings=settings)
     trawlerr.wait(job_id, progress)
-    return {str(r["n"]): [job_id, i] for i, (r, _) in enumerate(send)}, skipped
+    mapping.update({str(r["n"]): [job_id, i] for i, (r, _) in enumerate(send)})
+    return mapping, skipped
 
 
 def tracks(mapping, trawlerr):

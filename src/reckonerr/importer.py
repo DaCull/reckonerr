@@ -5,7 +5,7 @@ delivery (the playlist). Unsure tracks can wait in trawlerr's review; `review` a
 them and brings the playlist up to date."""
 
 from . import availability, fetching
-from .availability import mmss
+from .availability import mmss, ready
 
 
 def plan(source, trawlerr, progress=lambda i, n, row: None):
@@ -34,12 +34,40 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
     return result
 
 
-def apply(p, trawlerr, delivery, state, *, policy=fetching.FETCH_ALL, skip=(), progress=lambda st: None):
-    """Fetch what the plan needs (unsure tracks per policy), then update the playlist."""
+def label(row):
+    e = row["entry"]
+    return f"{e['artist']} - {e['title']}".lower()
+
+
+def carried(state, trawlerr, p):
+    """Tracks of this plan still waiting in the previous run's review (same user and
+    source): {row: [request, index]}, so they aren't asked about twice."""
+    prev = state.latest_applied(p["user"], p["source_key"], before=p["id"])
+    result = (prev or {}).get("result") or {}
+    mapping = result.get("tracks") or {}
+    waiting = {str(n): mapping[str(n)] for n in result.get("waiting") or [] if str(n) in mapping}
+    if not waiting:
+        return {}
+    prev_rows = {r["n"]: r for r in prev["rows"]}
+    try:
+        current = fetching.tracks(waiting, trawlerr)
+    except Exception:  # noqa: BLE001 - trawlerr forgot the request: ask again
+        return {}
+    still = {label(prev_rows[n]): waiting[str(n)] for n, t in current.items() if t["state"] == "awaiting_review"}
+    return {r["n"]: still[label(r)] for r in p["rows"] if not ready(r) and label(r) in still}
+
+
+def apply(p, trawlerr, delivery, state, *, policy=fetching.FETCH_ALL, skip=(), progress=lambda st: None, settings=None):
+    """Fetch what the plan needs (unsure tracks per policy), then update the playlist.
+    Tracks still waiting in the previous run's review are carried over, not asked again."""
+    carry = carried(state, trawlerr, p)
     for r in p["rows"]:
-        r["skip"] = r["n"] in set(skip)
-    mapping, held = fetching.fetch(p["rows"], trawlerr, policy, progress)
+        r["skip"] = r["n"] in set(skip) and r["n"] not in carry
+    mapping, held = fetching.fetch(p["rows"], trawlerr, policy, progress, settings=settings, carry=carry)
     result = publish(p, delivery, trawlerr, mapping, held)
+    own = [job for n, (job, _) in mapping.items() if int(n) not in carry]
+    result["trawlerr_request"] = own[0] if own else None  # this run's own request, not a carried one
+    result["carried"] = sorted(carry)
     state.mark_applied(p["id"], result, p["rows"])
     return result
 
@@ -112,7 +140,7 @@ def result_report(p, result):
     lines = [", ".join(parts)]
     rows = {r["n"]: r for r in p["rows"]}
     if result.get("waiting"):
-        lines.append(f"waiting for your review (answer within the hour: reckonerr import review {p['id']}):")
+        lines.append(f"waiting for your review (reckonerr import review {p['id']}):")
         for n in result["waiting"]:
             e = rows[n]["entry"]
             lines.append(f"  {n:>3}. {e['artist']} - {e['title']}: {rows[n]['why']}")

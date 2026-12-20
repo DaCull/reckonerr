@@ -20,6 +20,16 @@ likely = "review"
 doubtful = "review"
 name_only = "review"
 
+# How long trawlerr holds a track for your answer, and what then: expire (start over),
+# accept (trawlerr's pick) or skip. Runs you start yourself are answered at the
+# terminal; subscriptions run while nobody is watching. A user or subscription can
+# set its own review_hours and on_timeout. At most 168 hours (trawlerr's limit).
+[review]
+hours = 1
+on_timeout = "expire"
+subscription_hours = 48
+subscription_on_timeout = "skip"
+
 [state]
 database = "/config/reckonerr.db"
 
@@ -30,6 +40,8 @@ name = "me"
 navidrome_api_key = ""
 listenbrainz_token = ""      # optional: lets reckonerr read their private ListenBrainz playlists
 listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploration and friends
+# review_hours = 0           # their subscriptions' review window and timeout (default: [review])
+# on_timeout = ""
 
 # Playlists re-imported on a schedule by `reckonerr serve` (the container's default).
 # [[subscriptions]]
@@ -38,3 +50,5 @@ listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploratio
 # name = ""                 # playlist name (default: from the source)
 # user = ""                 # whose playlist (default: the only user)
 # unsure = ""               # fetch, review or skip unsure tracks (default: as [import])
+# review_hours = 0          # how long its reviews wait (default: the user's, then [review])
+# on_timeout = ""           # expire, accept or skip (likewise)

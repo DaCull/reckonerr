@@ -96,7 +96,14 @@ def _delivery(ctx, user):
 def _apply(ctx, p, skip, as_json, policy):
     user = ctx.cfg.user(p["user"])
     result = importer.apply(
-        p, ctx.trawlerr, _delivery(ctx, user), ctx.state, policy=policy, skip=skip, progress=_progress_fetch()
+        p,
+        ctx.trawlerr,
+        _delivery(ctx, user),
+        ctx.state,
+        policy=policy,
+        skip=skip,
+        progress=_progress_fetch(),
+        settings=ctx.cfg.review_for(),
     )
     print(json.dumps(result, indent=2) if as_json else importer.result_report(p, result))
 
@@ -157,6 +164,10 @@ def cmd_review(ctx, args):
     p = ctx.state.plan(args.plan)
     if not p or not p.get("result"):
         sys.exit(f"no applied plan {args.plan}")
+    newer = ctx.state.latest_applied(p["user"], p["source_key"])
+    if newer and newer["id"] != p["id"] and newer["created"] > p["created"]:
+        # its playlist snapshot is older: answering here would roll the playlist back
+        sys.exit(f"plan {p['id']} has a newer run: reckonerr import review {newer['id']}")
     if not sys.stdin.isatty():
         sys.exit("review asks you questions: run it in a terminal (docker exec -it reckonerr reckonerr ...)")
     user = ctx.cfg.user(p["user"])

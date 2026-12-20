@@ -63,6 +63,18 @@ class State:
             p["result"] = json.loads(p["result"]) if p["result"] else None
         return p
 
+    def latest_applied(self, user, source_key, before=None):
+        """The newest applied plan for this user and source (other than `before`)."""
+        p = self._one(
+            "SELECT * FROM plans WHERE user = ? AND source_key = ? AND applied IS NOT NULL AND id != ? "
+            "ORDER BY created DESC LIMIT 1",
+            (user, source_key, before or ""),
+        )
+        if p:
+            p["rows"] = json.loads(p["rows"])
+            p["result"] = json.loads(p["result"]) if p["result"] else None
+        return p
+
     def mark_applied(self, plan_id, result, rows=None):
         if rows is None:
             self._exec(

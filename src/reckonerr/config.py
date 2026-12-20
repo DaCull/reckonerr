@@ -47,6 +47,21 @@ class Import:
         }
 
 
+ON_TIMEOUT = ("expire", "accept", "skip")
+MAX_REVIEW_HOURS = 168  # trawlerr's default ceiling (acquire.review_window_max_s)
+
+
+@dataclass
+class Review:
+    """How long trawlerr holds an unsure track for your answer, and what happens
+    then: expire (start over), accept (trawlerr's pick) or skip."""
+
+    hours: float = 1  # import run: you're at the terminal
+    on_timeout: str = "expire"
+    subscription_hours: float = 48  # scheduled runs: nobody is watching
+    subscription_on_timeout: str = "skip"
+
+
 @dataclass
 class State:
     database: str = "/config/reckonerr.db"
@@ -58,6 +73,8 @@ class User:
     navidrome_api_key: str = ""  # from the user's own account: Players & API keys
     listenbrainz_token: str = ""  # optional: their private ListenBrainz playlists
     listenbrainz_user: str = ""  # their ListenBrainz name: for the playlists made for them
+    review_hours: float = 0  # their subscriptions' reviews (default: [review])
+    on_timeout: str = ""
 
 
 @dataclass
@@ -69,6 +86,8 @@ class Subscription:
     name: str = ""  # Navidrome playlist name (default: from the source)
     every: str = "daily"  # hourly, daily, weekly, or e.g. 6h, 2d (never more often than hourly)
     unsure: str = ""  # likely/doubtful/name-only tracks: fetch, review or skip (default: as [import])
+    review_hours: float = 0  # how long a review waits (default: the user's, then [review])
+    on_timeout: str = ""  # expire, accept or skip (likewise)
 
     @property
     def interval_s(self):
@@ -92,6 +111,7 @@ class Config:
     listenbrainz: ListenBrainz = field(default_factory=ListenBrainz)
     state: State = field(default_factory=State)
     import_: Import = field(default_factory=Import)
+    review: Review = field(default_factory=Review)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -106,6 +126,17 @@ class Config:
             return self.users[0]
         raise ValueError("several users configured: say which with --user")
 
+    def review_for(self, sub=None):
+        """trawlerr's review_window and on_timeout: for a run you start yourself,
+        or for a subscription (its own, then its user's, then [review])."""
+        if sub is None:
+            hours, how = self.review.hours, self.review.on_timeout
+        else:
+            user = self.user(sub.user or None)
+            hours = sub.review_hours or user.review_hours or self.review.subscription_hours
+            how = sub.on_timeout or user.on_timeout or self.review.subscription_on_timeout
+        return {"review_window": max(60, round(hours * 3600)), "on_timeout": how}
+
 
 def load(path=None):
     path = path or os.environ.get("RECKONERR_CONFIG", DEFAULT_PATH)
@@ -117,13 +148,20 @@ def load(path=None):
     for section, values in raw.items():
         if section == "users":
             for u in values:
-                unknown = set(u) - {"name", "navidrome_api_key", "listenbrainz_token", "listenbrainz_user"}
+                unknown = set(u) - {
+                    "name",
+                    "navidrome_api_key",
+                    "listenbrainz_token",
+                    "listenbrainz_user",
+                    "review_hours",
+                    "on_timeout",
+                }
                 if unknown or "name" not in u:
                     raise ValueError(f"[[users]] entries need a name; unknown keys: {sorted(unknown)}")
                 cfg.users.append(User(**u))
             continue
         if section == "subscriptions":
-            keys = {"source", "user", "name", "every", "unsure"}
+            keys = {"source", "user", "name", "every", "unsure", "review_hours", "on_timeout"}
             for s in values:
                 if "source" not in s or set(s) - keys:
                     raise ValueError(f"[[subscriptions]] entries need a source; known keys: {sorted(keys)}")
@@ -165,6 +203,15 @@ def problems(cfg):
             u = next((u for u in cfg.users if u.name == s.user), cfg.users[0] if len(cfg.users) == 1 else None)
             if u and not u.listenbrainz_user:
                 out.append(f"subscription {s.label!r}: user {u.name!r} needs listenbrainz_user")
+    checks = [("review", cfg.review.hours, cfg.review.on_timeout)]
+    checks.append(("review (subscriptions)", cfg.review.subscription_hours, cfg.review.subscription_on_timeout))
+    checks += [(f"users {u.name!r}", u.review_hours, u.on_timeout) for u in cfg.users]
+    checks += [(f"subscription {s.label!r}", s.review_hours, s.on_timeout) for s in cfg.subscriptions]
+    for where, hours, how in checks:
+        if hours and not 0 < hours <= MAX_REVIEW_HOURS:
+            out.append(f"{where}: review hours must be more than 0 and at most {MAX_REVIEW_HOURS}")
+        if how and how not in ON_TIMEOUT:
+            out.append(f"{where}: on_timeout must be expire, accept or skip")
     names = [u.name for u in cfg.users]
     if len(set(names)) != len(names):
         out.append("user names must be unique")

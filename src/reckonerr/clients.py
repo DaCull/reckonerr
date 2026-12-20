@@ -32,8 +32,9 @@ class Trawlerr:
         }
         return self._get("/api/v1/library/check", params)
 
-    def request(self, tracks, client="reckonerr", review=False):
-        body = {"client": client, "review": review, "tracks": tracks}
+    def request(self, tracks, client="reckonerr", review=False, settings=None):
+        """settings: review_window (seconds) and on_timeout for the tracks held for review."""
+        body = {"client": client, "review": review, "tracks": tracks, **(settings or {})}
         return http_json("POST", self.url + "/api/v1/requests", headers=self.headers, body=body)["id"]
 
     def decide(self, job_id, track, body):
