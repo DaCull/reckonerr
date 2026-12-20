@@ -23,7 +23,7 @@ def track_request(row, review=False):
 
 
 def action_for(row, policy):
-    if row["skip"] or ready(row):
+    if row["skip"] or ready(row) or row["status"] == "blocked":
         return None
     return policy.get(row["confidence"], "review")
 
@@ -64,12 +64,16 @@ def tracks(mapping, trawlerr):
 
 def outcome(rows, current, skipped_by_policy=()):
     """Song IDs in source order, plus what was fetched, is missing, waits for your
-    review, or waits in an uploader's queue."""
-    ids, fetched, missing, waiting, uploading = [], [], [], [], []
+    review, waits in an uploader's queue, or is blocked for the user."""
+    ids, fetched, missing, waiting, uploading, blocked = [], [], [], [], [], []
     for r in rows:
         if r["skip"] or r["n"] in skipped_by_policy:
             continue
         t = current.get(r["n"])
+        if r["status"] == "blocked" or (t and t["state"] == "blocked"):
+            why = (t or {}).get("reason") or r["why"]
+            blocked.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
+            continue
         song = r.get("navidrome_id") if t is None else t.get("navidrome_id")
         if song:
             ids.append(song)
@@ -82,4 +86,4 @@ def outcome(rows, current, skipped_by_policy=()):
         else:
             why = (t or {}).get("reason") or (t or {}).get("state") or "no Navidrome ID"
             missing.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
-    return ids, fetched, missing, waiting, uploading
+    return ids, fetched, missing, waiting, uploading, blocked

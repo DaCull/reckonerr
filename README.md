@@ -83,6 +83,12 @@ user's or subscription's own `queue_hours`) without holding anything up. The run
 lists it as waiting in an uploader's queue; `reckonerr import refresh <plan>` adds
 it to the playlist once it arrives, and a subscription's next run does so anyway.
 
+Every check and request names the user it's for, so trawlerr (0.5 or later) can
+apply their blocks: a track a user has blocked (by rating it, per trawlerr's
+lifecycle policy) is left out of that user's playlists, even when the file is kept
+because another user wants it, and is never fetched for them. Runs list such
+tracks as "left out, blocked for <user>".
+
 The `lb:` kinds need the user's `listenbrainz_user`. Each run follows the
 `[import]` policy; tracks that couldn't be found are searched again at most once a
 day. `reckonerr subscriptions` shows each one's last run; `reckonerr sync [name]`

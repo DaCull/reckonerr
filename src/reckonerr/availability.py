@@ -41,15 +41,17 @@ def classify(entry, found):
         confidence, why = "name only", "not identified on MusicBrainz; trawlerr will search by name"
     owned = bool((found or {}).get("in_library"))
     row.update(status="owned" if owned else "fetch", confidence=confidence, why=why)
+    if (found or {}).get("blocked"):  # left out of this user's playlists, even if someone keeps it
+        row.update(status="blocked", navidrome_id=None, why=found.get("blocked_reason") or "blocked")
     return row
 
 
-def resolve(entries, trawlerr, progress=lambda i, n, row: None):
-    """Rows for a list of wanted tracks, in order."""
+def resolve(entries, trawlerr, progress=lambda i, n, row: None, user=None):
+    """Rows for a list of wanted tracks, in order (for `user`: their blocks apply)."""
     rows = []
     for i, entry in enumerate(entries, 1):
         try:
-            row = classify(entry, trawlerr.check(entry))
+            row = classify(entry, trawlerr.check(entry, user) if user else trawlerr.check(entry))
         except Exception as e:  # noqa: BLE001 - one bad row shouldn't sink the rest
             row = {
                 "n": entry.position,

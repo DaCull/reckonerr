@@ -47,6 +47,16 @@ def fake_trawlerr():
             assert self.headers["X-Api-Key"] == "t-key"
             if url.path == "/api/v1/library/check":
                 state.setdefault("checks", []).append(q)
+                if (q.get("user"), q.get("title")) in state.get("blocked", ()):
+                    return self._send(
+                        200,
+                        {
+                            "in_library": True,
+                            "navidrome_id": "nd-x",
+                            "blocked": True,
+                            "blocked_reason": "blocked for me (rated 1)",
+                        },
+                    )
                 if q.get("isrc") == "USAB10000001":
                     rec = {
                         "mbid": M1,
@@ -143,6 +153,7 @@ def fake_trawlerr():
                 state["decisions"][(int(parts[3]), int(parts[5]))] = body
                 return self._send(202, {"id": parts[3]})
             state["requests"].append(body["tracks"])
+            state.setdefault("users", []).append(body.get("user"))
             wanted = ("review_window", "on_timeout", "queue_wait")
             state.setdefault("settings", []).append({k: body.get(k) for k in wanted})
             return self._send(202, {"id": str(len(state["requests"]) - 1)})
@@ -416,3 +427,18 @@ def test_tracks_waiting_for_an_uploader(env, capsys):
     assert done["uploading"] == [] and 1 in done["fetched"]
     (pl,) = n_state["playlists"].values()
     assert pl["songs"][0] == "nd-1"
+
+
+def test_blocked_tracks_are_left_out_of_that_users_playlists(env, capsys):
+    cfg, csv, t_state, n_state = env
+    t_state["blocked"] = {("me", "The Entertainer")}  # owned (someone keeps it), but blocked for me
+    cli.main(["--config", cfg, "import", "run", csv, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert [b["n"] for b in result["blocked"]] == [4] and result["blocked"][0]["why"] == "blocked for me (rated 1)"
+    assert all(c.get("user") == "me" for c in t_state["checks"])
+    assert t_state["users"][-1] == "me"  # requests say whom they're for
+    assert not any(t.get("mbid") == M4 for t in t_state["requests"][-1])  # not fetched
+    (pl,) = n_state["playlists"].values()
+    assert "nd-x" not in pl["songs"]
+    cli.main(["--config", cfg, "import", "plan", csv])
+    assert "  no     4. Scott Joplin - The Entertainer" in capsys.readouterr().out

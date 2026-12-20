@@ -36,7 +36,7 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
     user = cfg.user(sub.user or None)
     src = sources.load(sub.source, cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
     name = sub.name or src.title
-    rows = importer.plan(src, trawlerr)
+    rows = importer.plan(src, trawlerr, user=user.name)
     plan_id = state.save_plan(user.name, src, name, rows)
     p = state.plan(plan_id)
     t = now()
@@ -50,7 +50,7 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
         policy=policy_for(cfg, sub),
         skip=skip,
         progress=progress,
-        settings=cfg.review_for(sub),
+        settings={**cfg.review_for(sub), "user": user.name},
     )
     missing = {m["n"] for m in result["missing"]}
     for r in rows:

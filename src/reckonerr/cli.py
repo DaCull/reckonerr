@@ -72,7 +72,7 @@ def cmd_plan(ctx, args, report=True):
     src = sources.load(args.source, ctx.cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
     name = args.name or src.title
     print(f'planning "{name}" ({len(src.entries)} tracks); nothing is downloaded yet', file=sys.stderr)
-    rows = importer.plan(src, ctx.trawlerr, _progress_plan)
+    rows = importer.plan(src, ctx.trawlerr, _progress_plan, user=user.name)
     plan_id = ctx.state.save_plan(user.name, src, name, rows)
     p = ctx.state.plan(plan_id)
     if report:
@@ -103,7 +103,7 @@ def _apply(ctx, p, skip, as_json, policy):
         policy=policy,
         skip=skip,
         progress=_progress_fetch(),
-        settings=ctx.cfg.review_for(),
+        settings={**ctx.cfg.review_for(), "user": user.name},
     )
     print(json.dumps(result, indent=2) if as_json else importer.result_report(p, result))
 

@@ -8,15 +8,15 @@ from . import availability, fetching
 from .availability import mmss, ready
 
 
-def plan(source, trawlerr, progress=lambda i, n, row: None):
-    return availability.resolve(source.entries, trawlerr, progress)
+def plan(source, trawlerr, progress=lambda i, n, row: None, user=None):
+    return availability.resolve(source.entries, trawlerr, progress, user)
 
 
 def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
     """Read back what each row became and make the playlist match."""
     rows = p["rows"]
     current = fetching.tracks(mapping, trawlerr) if mapping else {}
-    ids, fetched, missing, waiting, uploading = fetching.outcome(rows, current, skipped_by_policy)
+    ids, fetched, missing, waiting, uploading, blocked = fetching.outcome(rows, current, skipped_by_policy)
     result = {
         "tracks": mapping,  # row number -> [trawlerr request, track index]
         "tracks_in_playlist": len(ids),
@@ -24,6 +24,7 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
         "missing": missing,
         "waiting": waiting,
         "uploading": uploading,  # waiting in an uploader's queue
+        "blocked": blocked,  # left out: blocked for this user
         "skipped": [r["n"] for r in rows if r["skip"]],
         "held_back": list(skipped_by_policy),
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
@@ -117,7 +118,7 @@ def plan_report(p):
     rows = p["rows"]
     counts = {}
     for r in rows:
-        key = "already yours" if r["status"] == "owned" else f"to fetch ({r['confidence']})"
+        key = {"owned": "already yours", "blocked": "blocked for you"}.get(r["status"], f"to fetch ({r['confidence']})")
         counts[key] = counts.get(key, 0) + 1
     lines = [
         f'plan {p["id"]}: "{p["name"]}" for {p["user"]}, {len(rows)} tracks from {p["source_ref"]}',
@@ -126,15 +127,15 @@ def plan_report(p):
     ]
     for r in rows:
         e, rec = r["entry"], r.get("recording") or {}
-        sure = r["status"] == "owned" or r["confidence"] in ("exact", "good")
-        mark = ("  have " if r["status"] == "owned" else "  get  ") if sure else "? get  "
+        sure = r["status"] in ("owned", "blocked") or r["confidence"] in ("exact", "good")
+        mark = {"owned": "  have ", "blocked": "  no   "}.get(r["status"], "  get  ") if sure else "? get  "
         line = f"{mark}{r['n']:>3}. {e['artist']} - {e['title']} {mmss(e.get('length'))}"
         if rec.get("mbid") and (rec.get("title"), rec.get("artist")) != (e["title"], e["artist"]):
             line += f"  -> {rec.get('artist')} - {rec.get('title')}"
         if rec.get("album"):
             line += f" [{rec['album']}]"
         lines.append(line)
-        if r["status"] != "owned" and r["confidence"] not in ("exact", "good"):
+        if r["status"] == "blocked" or (r["status"] != "owned" and r["confidence"] not in ("exact", "good")):
             lines.append(f"            {r['why']}")
     lines += [
         "",
@@ -164,6 +165,9 @@ def result_report(p, result):
         for n in result["uploading"]:
             e = rows[n]["entry"]
             lines.append(f"  {n:>3}. {e['artist']} - {e['title']}")
+    if result.get("blocked"):
+        lines.append(f"left out, blocked for {p['user']}:")
+        lines += [f"  {m['n']:>3}. {m['label']}" for m in result["blocked"]]
     if result["missing"]:
         lines.append("not in the playlist:")
         lines += [f"  {m['n']:>3}. {m['label']}: {m['why']}" for m in result["missing"]]

@@ -16,8 +16,9 @@ class Trawlerr:
     def health(self):
         return http_json("GET", self.url + "/api/v1/health")
 
-    def check(self, entry):
-        """Which recording an entry is, and whether it's already playable (no download)."""
+    def check(self, entry, user=None):
+        """Which recording an entry is, whether it's already playable, and (with a
+        user) whether they've blocked it. Downloads nothing."""
         params = {
             k: v
             for k, v in {
@@ -27,6 +28,7 @@ class Trawlerr:
                 "isrc": entry.isrc,
                 "mbid": entry.mbid,
                 "length": f"{entry.length:.1f}" if entry.length else None,
+                "user": user,
             }.items()
             if v
         }
