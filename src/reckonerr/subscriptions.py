@@ -60,7 +60,8 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
             state.clear_miss(user.name, src.key, label(r))
     summary = (
         f"{result['tracks_in_playlist']}/{len(rows)} in playlist, {len(result['fetched'])} fetched, "
-        f"{len(result['waiting'])} waiting for review, {len(result['missing'])} missing, "
+        f"{len(result['waiting'])} waiting for review, {len(result.get('uploading') or [])} waiting for uploaders, "
+        f"{len(result['missing'])} missing, "
         f"{len(skip)} retried later"
     )
     state.record_sync(key_of(sub, user), t, plan_id, summary)

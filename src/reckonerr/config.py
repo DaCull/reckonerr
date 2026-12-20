@@ -60,6 +60,9 @@ class Review:
     on_timeout: str = "expire"
     subscription_hours: float = 48  # scheduled runs: nobody is watching
     subscription_on_timeout: str = "skip"
+    # how long the last file left may wait in its uploader's queue
+    queue_hours: float = 48
+    subscription_queue_hours: float = 48
 
 
 @dataclass
@@ -75,6 +78,7 @@ class User:
     listenbrainz_user: str = ""  # their ListenBrainz name: for the playlists made for them
     review_hours: float = 0  # their subscriptions' reviews (default: [review])
     on_timeout: str = ""
+    queue_hours: float = 0  # their subscriptions' wait in an uploader's queue (default: [review])
 
 
 @dataclass
@@ -88,6 +92,7 @@ class Subscription:
     unsure: str = ""  # likely/doubtful/name-only tracks: fetch, review or skip (default: as [import])
     review_hours: float = 0  # how long a review waits (default: the user's, then [review])
     on_timeout: str = ""  # expire, accept or skip (likewise)
+    queue_hours: float = 0  # how long the last file may wait in its uploader's queue (likewise)
 
     @property
     def interval_s(self):
@@ -127,15 +132,20 @@ class Config:
         raise ValueError("several users configured: say which with --user")
 
     def review_for(self, sub=None):
-        """trawlerr's review_window and on_timeout: for a run you start yourself,
-        or for a subscription (its own, then its user's, then [review])."""
+        """trawlerr's review_window, on_timeout and queue_wait: for a run you start
+        yourself, or for a subscription (its own, then its user's, then [review])."""
         if sub is None:
-            hours, how = self.review.hours, self.review.on_timeout
+            hours, how, queue = self.review.hours, self.review.on_timeout, self.review.queue_hours
         else:
             user = self.user(sub.user or None)
             hours = sub.review_hours or user.review_hours or self.review.subscription_hours
             how = sub.on_timeout or user.on_timeout or self.review.subscription_on_timeout
-        return {"review_window": max(60, round(hours * 3600)), "on_timeout": how}
+            queue = sub.queue_hours or user.queue_hours or self.review.subscription_queue_hours
+        return {
+            "review_window": max(60, round(hours * 3600)),
+            "on_timeout": how,
+            "queue_wait": max(0, round(queue * 3600)),
+        }
 
 
 def load(path=None):
@@ -155,13 +165,14 @@ def load(path=None):
                     "listenbrainz_user",
                     "review_hours",
                     "on_timeout",
+                    "queue_hours",
                 }
                 if unknown or "name" not in u:
                     raise ValueError(f"[[users]] entries need a name; unknown keys: {sorted(unknown)}")
                 cfg.users.append(User(**u))
             continue
         if section == "subscriptions":
-            keys = {"source", "user", "name", "every", "unsure", "review_hours", "on_timeout"}
+            keys = {"source", "user", "name", "every", "unsure", "review_hours", "on_timeout", "queue_hours"}
             for s in values:
                 if "source" not in s or set(s) - keys:
                     raise ValueError(f"[[subscriptions]] entries need a source; known keys: {sorted(keys)}")
@@ -212,6 +223,13 @@ def problems(cfg):
             out.append(f"{where}: review hours must be more than 0 and at most {MAX_REVIEW_HOURS}")
         if how and how not in ON_TIMEOUT:
             out.append(f"{where}: on_timeout must be expire, accept or skip")
+    queues = [("review.queue_hours", cfg.review.queue_hours)]
+    queues.append(("review.subscription_queue_hours", cfg.review.subscription_queue_hours))
+    queues += [(f"users {u.name!r}", u.queue_hours) for u in cfg.users]
+    queues += [(f"subscription {s.label!r}", s.queue_hours) for s in cfg.subscriptions]
+    for where, hours in queues:
+        if not 0 <= hours <= MAX_REVIEW_HOURS:
+            out.append(f"{where}: queue hours must be from 0 to {MAX_REVIEW_HOURS}")
     names = [u.name for u in cfg.users]
     if len(set(names)) != len(names):
         out.append("user names must be unique")

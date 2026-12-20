@@ -63,8 +63,9 @@ def tracks(mapping, trawlerr):
 
 
 def outcome(rows, current, skipped_by_policy=()):
-    """Song IDs in source order, plus what was fetched, is missing or still waiting."""
-    ids, fetched, missing, waiting = [], [], [], []
+    """Song IDs in source order, plus what was fetched, is missing, waits for your
+    review, or waits in an uploader's queue."""
+    ids, fetched, missing, waiting, uploading = [], [], [], [], []
     for r in rows:
         if r["skip"] or r["n"] in skipped_by_policy:
             continue
@@ -76,7 +77,9 @@ def outcome(rows, current, skipped_by_policy=()):
                 fetched.append(r["n"])
         elif t and t["state"] == "awaiting_review":
             waiting.append(r["n"])
+        elif t and t["state"] == "waiting_for_uploader":
+            uploading.append(r["n"])
         else:
             why = (t or {}).get("reason") or (t or {}).get("state") or "no Navidrome ID"
             missing.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
-    return ids, fetched, missing, waiting
+    return ids, fetched, missing, waiting, uploading

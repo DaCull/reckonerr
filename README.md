@@ -49,7 +49,8 @@ placeholder names:
             by name, length 5:12 vs 3:58
 ```
 
-Other commands: `reckonerr import show <plan>`, `reckonerr playlists`,
+Other commands: `reckonerr import refresh <plan>` (adds tracks that arrived since),
+`reckonerr import show <plan>`, `reckonerr playlists`,
 `reckonerr check-config` (checks trawlerr and each user's Navidrome key).
 
 ## Subscriptions
@@ -75,6 +76,12 @@ user or subscription can set its own `review_hours` and `on_timeout` (`expire`,
 `accept` trawlerr's pick, or `skip`). Runs you start yourself wait an hour. A track
 still waiting from the previous run isn't asked about again; it carries over, and
 `reckonerr import review` on the newest run answers it.
+
+When the only file left is held in its uploader's queue, trawlerr keeps it queued
+for up to 48 hours (`queue_hours` / `subscription_queue_hours` in `[review]`, or a
+user's or subscription's own `queue_hours`) without holding anything up. The run
+lists it as waiting in an uploader's queue; `reckonerr import refresh <plan>` adds
+it to the playlist once it arrives, and a subscription's next run does so anyway.
 
 The `lb:` kinds need the user's `listenbrainz_user`. Each run follows the
 `[import]` policy; tracks that couldn't be found are searched again at most once a

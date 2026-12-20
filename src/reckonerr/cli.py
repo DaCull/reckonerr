@@ -176,6 +176,17 @@ def cmd_review(ctx, args):
     print(importer.result_report(p, result))
 
 
+def cmd_refresh(ctx, args):
+    p = ctx.state.plan(args.plan)
+    if not p or not p.get("result"):
+        sys.exit(f"no applied plan {args.plan}")
+    newer = ctx.state.latest_applied(p["user"], p["source_key"])
+    if newer and newer["id"] != p["id"] and newer["created"] > p["created"]:
+        sys.exit(f"plan {p['id']} has a newer run: reckonerr import refresh {newer['id']}")
+    result = importer.refresh(p, ctx.trawlerr, _delivery(ctx, ctx.cfg.user(p["user"])), ctx.state)
+    print(json.dumps(result, indent=2) if args.json else importer.result_report(p, result))
+
+
 def cmd_playlists(ctx, args):
     rows = ctx.state.playlists(args.user)
     for r in rows:
@@ -282,6 +293,10 @@ def main(argv=None):
     p = imp.add_parser("review", help="answer tracks waiting for your review, then update the playlist")
     p.add_argument("plan")
     p.set_defaults(fn=cmd_review)
+    p = imp.add_parser("refresh", help="add tracks that arrived since (from uploaders' queues) to the playlist")
+    p.add_argument("plan", help="plan ID, or the trawlerr request ID its run made")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_refresh)
     p = imp.add_parser("show", help="show a plan (and its result, if applied)")
     p.add_argument("plan")
     p.add_argument("--json", action="store_true")

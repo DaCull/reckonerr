@@ -1,6 +1,7 @@
 """Plan and apply against fake trawlerr and Navidrome servers, through the real clients and CLI."""
 
 import json
+import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -83,7 +84,9 @@ def fake_trawlerr():
                 song = {M1: "nd-1", M4: "nd-4"}.get(t.get("mbid")) or (
                     "nd-3" if t.get("title") == "Night Drive" else None
                 )
-                if decision and decision["action"] == "accept":
+                if t.get("mbid") in state.get("parked", ()):
+                    tracks.append({"n": i, "state": "waiting_for_uploader", "request": t})
+                elif decision and decision["action"] == "accept":
                     tracks.append({"n": i, "state": "fetched", "navidrome_id": song, "request": t})
                 elif t.get("review"):
                     review = {
@@ -140,7 +143,8 @@ def fake_trawlerr():
                 state["decisions"][(int(parts[3]), int(parts[5]))] = body
                 return self._send(202, {"id": parts[3]})
             state["requests"].append(body["tracks"])
-            state.setdefault("settings", []).append({k: body.get(k) for k in ("review_window", "on_timeout")})
+            wanted = ("review_window", "on_timeout", "queue_wait")
+            state.setdefault("settings", []).append({k: body.get(k) for k in wanted})
             return self._send(202, {"id": str(len(state["requests"]) - 1)})
 
     srv, url = serve(H)
@@ -244,7 +248,8 @@ def test_plan_then_apply(env, capsys, monkeypatch):
     sent = t_state["requests"][1]
     assert sent[0] == {"mbid": M1} and all(t.get("review") for t in sent[1:]) and len(sent) == 3
     assert again["waiting"] == [3, 4] and again["playlist_id"] == result["playlist_id"]
-    assert t_state["settings"][-1] == {"review_window": 3600, "on_timeout": "expire"}  # you're at the terminal
+    # you're at the terminal for reviews; uploaders may take two days either way
+    assert t_state["settings"][-1] == {"review_window": 3600, "on_timeout": "expire", "queue_wait": 48 * 3600}
     assert len(n_state["playlists"]) == 1 and n_state["playlists"][result["playlist_id"]]["songs"] == ["nd-1", "nd-2"]
 
     # review: accept the first, leave the second waiting; the playlist catches up
@@ -295,7 +300,7 @@ def test_subscription_sync_and_schedule(env, capsys):
     first = t_state["requests"][-1]
     # unsure = "fetch": everything not owned is asked for, with no review holds
     assert {"mbid": M1} in first and not any(t.get("review") for t in first) and len(first) == 3
-    assert t_state["settings"][-1] == {"review_window": 48 * 3600, "on_timeout": "skip"}  # nobody watching
+    assert t_state["settings"][-1] == {"review_window": 48 * 3600, "on_timeout": "skip", "queue_wait": 48 * 3600}
     (pl,) = n_state["playlists"].values()
     assert pl["name"] == "Rags" and pl["songs"] == ["nd-1", "nd-2"]  # Night Drive and M4 weren't found
 
@@ -378,9 +383,36 @@ def test_review_settings_by_kind_user_and_subscription():
     cfg.users = [config.User("me", "k", review_hours=12)]
     plain = config.Subscription("lb:weekly-jams")
     own = config.Subscription("lb:daily-jams", review_hours=2, on_timeout="accept")
-    assert cfg.review_for() == {"review_window": 3600, "on_timeout": "expire"}
-    assert cfg.review_for(plain) == {"review_window": 12 * 3600, "on_timeout": "skip"}
-    assert cfg.review_for(own) == {"review_window": 7200, "on_timeout": "accept"}
+    q = 48 * 3600
+    assert cfg.review_for() == {"review_window": 3600, "on_timeout": "expire", "queue_wait": q}
+    assert cfg.review_for(plain) == {"review_window": 12 * 3600, "on_timeout": "skip", "queue_wait": q}
+    own.queue_hours = 6
+    assert cfg.review_for(own) == {"review_window": 7200, "on_timeout": "accept", "queue_wait": 6 * 3600}
     cfg.subscriptions = [config.Subscription("lb:weekly-jams", review_hours=400, on_timeout="later")]
     found = " ".join(config.problems(cfg))
     assert "at most 168" in found and "on_timeout must be" in found
+
+
+def test_tracks_waiting_for_an_uploader(env, capsys):
+    cfg, csv, t_state, n_state = env
+    t_state["parked"] = {M1}  # its only uploader has it queued
+    cli.main(["--config", cfg, "import", "run", csv, "--json"])
+    first = json.loads(capsys.readouterr().out)
+    assert first["uploading"] == [1] and 1 not in [m["n"] for m in first["missing"]]
+    (pl,) = n_state["playlists"].values()
+    assert "nd-1" not in pl["songs"]
+
+    # a re-run doesn't ask for it again (nor for the two held for review: no request at all)
+    n_requests = len(t_state["requests"])
+    cli.main(["--config", cfg, "import", "run", csv])
+    out = capsys.readouterr().out
+    assert "waiting in an uploader's queue" in out and "1. Scott Joplin - Maple Leaf Rag" in out
+    assert len(t_state["requests"]) == n_requests
+    plan_id = re.search(r"plan ([0-9a-f]{8})", out).group(1)
+
+    t_state["parked"].clear()  # the file arrived
+    cli.main(["--config", cfg, "import", "refresh", plan_id, "--json"])
+    done = json.loads(capsys.readouterr().out)
+    assert done["uploading"] == [] and 1 in done["fetched"]
+    (pl,) = n_state["playlists"].values()
+    assert pl["songs"][0] == "nd-1"

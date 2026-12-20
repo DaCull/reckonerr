@@ -16,16 +16,16 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
     """Read back what each row became and make the playlist match."""
     rows = p["rows"]
     current = fetching.tracks(mapping, trawlerr) if mapping else {}
-    ids, fetched, missing, waiting = fetching.outcome(rows, current, skipped_by_policy)
+    ids, fetched, missing, waiting, uploading = fetching.outcome(rows, current, skipped_by_policy)
     result = {
         "tracks": mapping,  # row number -> [trawlerr request, track index]
         "tracks_in_playlist": len(ids),
         "fetched": fetched,
         "missing": missing,
         "waiting": waiting,
+        "uploading": uploading,  # waiting in an uploader's queue
         "skipped": [r["n"] for r in rows if r["skip"]],
         "held_back": list(skipped_by_policy),
-        "trawlerr_request": next(iter(mapping.values()))[0] if mapping else None,
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
     }
     if ids:
@@ -40,12 +40,14 @@ def label(row):
 
 
 def carried(state, trawlerr, p):
-    """Tracks of this plan still waiting in the previous run's review (same user and
-    source): {row: [request, index]}, so they aren't asked about twice."""
+    """Tracks of this plan still waiting in the previous run (same user and source),
+    for your review or in an uploader's queue: {row: [request, index]}, so they
+    aren't asked for twice."""
     prev = state.latest_applied(p["user"], p["source_key"], before=p["id"])
     result = (prev or {}).get("result") or {}
     mapping = result.get("tracks") or {}
-    waiting = {str(n): mapping[str(n)] for n in result.get("waiting") or [] if str(n) in mapping}
+    pending = [*(result.get("waiting") or []), *(result.get("uploading") or [])]
+    waiting = {str(n): mapping[str(n)] for n in pending if str(n) in mapping}
     if not waiting:
         return {}
     prev_rows = {r["n"]: r for r in prev["rows"]}
@@ -53,7 +55,11 @@ def carried(state, trawlerr, p):
         current = fetching.tracks(waiting, trawlerr)
     except Exception:  # noqa: BLE001 - trawlerr forgot the request: ask again
         return {}
-    still = {label(prev_rows[n]): waiting[str(n)] for n, t in current.items() if t["state"] == "awaiting_review"}
+    still = {
+        label(prev_rows[n]): waiting[str(n)]
+        for n, t in current.items()
+        if t["state"] in ("awaiting_review", "waiting_for_uploader")
+    }
     return {r["n"]: still[label(r)] for r in p["rows"] if not ready(r) and label(r) in still}
 
 
@@ -68,6 +74,15 @@ def apply(p, trawlerr, delivery, state, *, policy=fetching.FETCH_ALL, skip=(), p
     own = [job for n, (job, _) in mapping.items() if int(n) not in carry]
     result["trawlerr_request"] = own[0] if own else None  # this run's own request, not a carried one
     result["carried"] = sorted(carry)
+    state.mark_applied(p["id"], result, p["rows"])
+    return result
+
+
+def refresh(p, trawlerr, delivery, state):
+    """Read back what the plan's tracks became since (a download that arrived, a
+    review answered elsewhere) and update the playlist."""
+    result = p.get("result") or {}
+    result = {**result, **publish(p, delivery, trawlerr, result.get("tracks") or {}, result.get("held_back") or [])}
     state.mark_applied(p["id"], result, p["rows"])
     return result
 
@@ -90,7 +105,7 @@ def review(p, trawlerr, delivery, state, ask, *, progress=lambda st: None):
             decided.add(job)
     for job in decided:
         trawlerr.wait(job, progress)
-    result = publish(p, delivery, trawlerr, mapping, result.get("held_back") or [])
+    result = {**result, **publish(p, delivery, trawlerr, mapping, result.get("held_back") or [])}
     state.mark_applied(p["id"], result, p["rows"])
     return result
 
@@ -144,9 +159,16 @@ def result_report(p, result):
         for n in result["waiting"]:
             e = rows[n]["entry"]
             lines.append(f"  {n:>3}. {e['artist']} - {e['title']}: {rows[n]['why']}")
+    if result.get("uploading"):
+        lines.append(f"waiting in an uploader's queue (reckonerr import refresh {p['id']} adds them once they arrive):")
+        for n in result["uploading"]:
+            e = rows[n]["entry"]
+            lines.append(f"  {n:>3}. {e['artist']} - {e['title']}")
     if result["missing"]:
         lines.append("not in the playlist:")
         lines += [f"  {m['n']:>3}. {m['label']}: {m['why']}" for m in result["missing"]]
     if result.get("trawlerr_request"):
         lines.append(f"(plan {p['id']}, trawlerr request {result['trawlerr_request']}; either ID works with reckonerr)")
+    else:
+        lines.append(f"(plan {p['id']})")
     return "\n".join(lines)

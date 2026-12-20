@@ -29,6 +29,11 @@ hours = 1
 on_timeout = "expire"
 subscription_hours = 48
 subscription_on_timeout = "skip"
+# How long the last file left may wait in its uploader's queue (0: give up after a
+# couple of minutes). The track waits without holding anything up; runs you start
+# yourself list it, and `reckonerr import refresh <plan>` adds it once it arrives.
+queue_hours = 48
+subscription_queue_hours = 48
 
 [state]
 database = "/config/reckonerr.db"
@@ -42,6 +47,7 @@ listenbrainz_token = ""      # optional: lets reckonerr read their private Liste
 listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploration and friends
 # review_hours = 0           # their subscriptions' review window and timeout (default: [review])
 # on_timeout = ""
+# queue_hours = 0            # their subscriptions' wait in an uploader's queue (default: [review])
 
 # Playlists re-imported on a schedule by `reckonerr serve` (the container's default).
 # [[subscriptions]]
@@ -52,3 +58,4 @@ listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploratio
 # unsure = ""               # fetch, review or skip unsure tracks (default: as [import])
 # review_hours = 0          # how long its reviews wait (default: the user's, then [review])
 # on_timeout = ""           # expire, accept or skip (likewise)
+# queue_hours = 0           # how long the last file may wait in its uploader's queue (likewise)
