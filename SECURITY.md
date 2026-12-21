@@ -1,0 +1,27 @@
+# Security
+
+## Reporting a problem
+
+Please report security problems privately, through GitHub's **Report a
+vulnerability** button on this repository's Security tab, not in a public issue.
+Say what you found, how to reproduce it, and what it lets someone do. You'll get
+an answer within a week; fixes go into the next release, with credit if you like.
+
+## Supported versions
+
+Only the latest release is supported. reckonerr is a personal project in early
+releases (0.x): there are no backported fixes.
+
+## How reckonerr handles keys
+
+- reckonerr listens on no port: it's a client and a scheduler.
+- Give it trawlerr's **fetch key**, not the admin key: `reckonerr check-config`
+  warns if it has the admin key. With the fetch key it can only read, ask for
+  tracks and answer their reviews, never approve album downloads or delete files.
+- Each user's Navidrome API key comes from their own account, and every playlist
+  belongs to that user.
+- Keys live in `reckonerr.toml` (keep it `chmod 600`) or the environment. Requests
+  never follow redirects, so a key can't be carried to another host.
+
+Out of scope: problems in trawlerr, Navidrome or ListenBrainz themselves (report
+those to their projects).
