@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS playlists (
 class State:
     def __init__(self, path):
         self.conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        if path != ":memory:":  # the serve container and `docker exec` runs share this file
+            self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA busy_timeout = 30000")
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         with self.lock:

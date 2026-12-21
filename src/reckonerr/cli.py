@@ -201,6 +201,10 @@ def cmd_check_config(ctx, _args):
         print("missing:", b)
     try:
         print(f"trawlerr: {ctx.trawlerr.health().get('version')} at {ctx.cfg.trawlerr.url}")
+        ctx.trawlerr.require_version()
+    except RuntimeError as e:
+        print(f"trawlerr: {e}")
+        bad.append("trawlerr")
     except Exception as e:  # noqa: BLE001
         print(f"trawlerr: not reachable ({e})")
         bad.append("trawlerr")
@@ -228,7 +232,10 @@ def cmd_serve(ctx, args):
     with contextlib.suppress(KeyboardInterrupt):
         while not stop.is_set():
             if ctx.cfg.subscriptions:
-                subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome)
+                try:
+                    subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, stop=stop)
+                except Exception:  # noqa: BLE001 - keep serving; the next tick tries again
+                    log.exception("running subscriptions failed")
             stop.wait(args.tick)
 
 

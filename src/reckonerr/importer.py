@@ -29,8 +29,10 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
         "held_back": list(skipped_by_policy),
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
     }
-    if ids:
+    if ids or delivery.known(p["source_key"]):  # an existing playlist follows, even to empty
         note = f"Imported by reckonerr from {p['source_ref']}: {len(ids)} of {len(rows)} tracks."
+        if not ids:
+            note += " None of them are playable right now."
         result["playlist_id"] = delivery.publish(p["source_key"], p["name"], ids, note)
     return result
 

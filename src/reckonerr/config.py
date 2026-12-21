@@ -210,6 +210,8 @@ def problems(cfg):
             out.append(f"subscription {s.label!r}: unsure must be fetch, review or skip")
         if s.user and s.user not in {u.name for u in cfg.users}:
             out.append(f"subscription {s.label!r}: no user {s.user!r}")
+        if not s.user and len(cfg.users) > 1:
+            out.append(f'subscription {s.label!r}: several users are configured, so it needs user = "..."')
         if s.source.startswith("lb:") and not MBID_LIKE.search(s.source):
             u = next((u for u in cfg.users if u.name == s.user), cfg.users[0] if len(cfg.users) == 1 else None)
             if u and not u.listenbrainz_user:

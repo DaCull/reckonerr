@@ -5,6 +5,10 @@ import time
 
 
 class Delivery:
+    def known(self, key):
+        """Does this destination already exist (so an empty result should empty it)?"""
+        return False
+
     def publish(self, key, name, song_ids, note):
         """Make the destination hold exactly these songs, in order; return its ID."""
         raise NotImplementedError
@@ -16,6 +20,9 @@ class NavidromePlaylist(Delivery):
 
     def __init__(self, navidrome, state, user, now=time.time):
         self.nav, self.state, self.user, self.now = navidrome, state, user, now
+
+    def known(self, key):
+        return bool(self.state.playlist_for(self.user.name, key))
 
     def publish(self, key, name, song_ids, note):
         known = self.state.playlist_for(self.user.name, key)

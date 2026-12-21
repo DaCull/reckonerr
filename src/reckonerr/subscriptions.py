@@ -70,17 +70,24 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
 
 def due(cfg, state, now):
     for sub in cfg.subscriptions:
-        user = cfg.user(sub.user or None)
+        try:
+            user = cfg.user(sub.user or None)
+        except ValueError as e:  # check-config says so too
+            log.warning("subscription %s skipped: %s", sub.label, e)
+            continue
         last = state.last_sync(key_of(sub, user))
         if not last or now - last["last_run"] >= sub.interval_s:
             yield sub
 
 
-def run_due(cfg, trawlerr, state, navidrome_for, now=time.time):
+def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
     """Run every subscription that's due; errors are logged, and a failed run waits
-    for its next turn like a good one (no retry storms)."""
+    for its next turn like a good one (no retry storms). Stops between subscriptions
+    once `stop` (an Event) is set."""
     for sub in list(due(cfg, state, now())):
-        user = cfg.user(sub.user or None)
+        if stop is not None and stop.is_set():
+            return
+        user = cfg.user(sub.user or None)  # due() only yields subscriptions with a user
         try:
             p, result = sync(cfg, trawlerr, state, navidrome_for, sub, now=now)
             log.info("synced %s for %s: %s", sub.label, user.name, state.last_sync(key_of(sub, user))["summary"])

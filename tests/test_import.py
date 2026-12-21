@@ -43,7 +43,7 @@ def fake_trawlerr():
             url = urllib.parse.urlparse(self.path)
             q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
             if url.path == "/api/v1/health":
-                return self._send(200, {"status": "ok", "version": "0.3.0"})
+                return self._send(200, {"status": "ok", "version": "0.8.0"})
             assert self.headers["X-Api-Key"] == "t-key"
             if url.path == "/api/v1/library/check":
                 state.setdefault("checks", []).append(q)
@@ -291,7 +291,7 @@ def test_check_config(env, capsys):
     cfg, *_ = env
     assert cli.main(["--config", cfg, "check-config"]) == 0
     out = capsys.readouterr().out
-    assert "trawlerr: 0.3.0" in out and "key for me works (Navidrome user me)" in out
+    assert "trawlerr: 0.8.0" in out and "key for me works (Navidrome user me)" in out
 
 
 def test_subscription_sync_and_schedule(env, capsys):

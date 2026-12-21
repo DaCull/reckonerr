@@ -5,10 +5,33 @@ import time
 from . import __version__
 from .util import HttpError, http_json
 
+MIN_TRAWLERR = (0, 5, 0)  # blocks per user (the `user` on checks and requests)
+STALL_S = 3600  # longer than trawlerr's own track timeout (30 minutes)
+
+
+def version_tuple(text):
+    parts = []
+    for p in str(text or "").split(".")[:3]:
+        digits = "".join(c for c in p if c.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts + [0] * (3 - len(parts)))
+
 
 class Trawlerr:
     def __init__(self, url, api_key):
         self.url, self.headers = url.rstrip("/"), {"X-Api-Key": api_key}
+        self._version_ok = False
+
+    def require_version(self):
+        """Refuse an older trawlerr: one that ignores `user` would put songs a user
+        blocked into their playlists without saying so."""
+        if self._version_ok:
+            return
+        found = (self.health() or {}).get("version")
+        if version_tuple(found) < MIN_TRAWLERR:
+            need = ".".join(map(str, MIN_TRAWLERR))
+            raise RuntimeError(f"trawlerr {found or '(unknown version)'} is too old: reckonerr needs {need} or later")
+        self._version_ok = True
 
     def _get(self, path, params=None):
         return http_json("GET", self.url + path, params=params, headers=self.headers)
@@ -32,10 +55,12 @@ class Trawlerr:
             }.items()
             if v
         }
+        self.require_version()
         return self._get("/api/v1/library/check", params)
 
     def request(self, tracks, client="reckonerr", review=False, settings=None):
         """settings: review_window (seconds) and on_timeout for the tracks held for review."""
+        self.require_version()
         body = {"client": client, "review": review, "tracks": tracks, **(settings or {})}
         return http_json("POST", self.url + "/api/v1/requests", headers=self.headers, body=body)["id"]
 
@@ -47,13 +72,28 @@ class Trawlerr:
     def status(self, job_id):
         return self._get(f"/api/v1/requests/{job_id}")
 
-    def wait(self, job_id, progress=lambda st: None, poll=5, sleep=time.sleep):
-        """Until trawlerr has nothing left to do for the request (done, or waiting for review)."""
+    def wait(
+        self, job_id, progress=lambda st: None, poll=5, *, sleep=time.sleep, stall_s=STALL_S, clock=time.monotonic
+    ):
+        """Until trawlerr has nothing left to do for the request (done, or waiting for
+        review). Gives up (TimeoutError) when nothing about it has changed for stall_s."""
+        clock = clock or time.monotonic
+        last, since = None, clock()
         while True:
             st = self.status(job_id)
             progress(st)
-            if st["done"] or (st.get("settled") and all(t["state"] not in ("queued", "working") for t in st["tracks"])):
+            tracks = st.get("tracks") or []
+            if st.get("done") or (
+                st.get("settled") and all(t.get("state") not in ("queued", "working") for t in tracks)
+            ):
                 return st
+            now_seen = [(t.get("state"), t.get("progress")) for t in tracks]
+            if now_seen != last:
+                last, since = now_seen, clock()
+            elif clock() - since > stall_s:
+                raise TimeoutError(
+                    f"trawlerr request {job_id} hasn't moved in {stall_s // 60} minutes; try again later"
+                )
             sleep(poll)
 
 
