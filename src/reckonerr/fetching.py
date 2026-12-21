@@ -1,10 +1,13 @@
 """Fetching layer: ask trawlerr for what isn't playable yet, by policy, and read back
 what each wanted track became."""
 
+from types import MappingProxyType
+
 from .availability import CONFIDENCES, ready
 
 ACTIONS = ("fetch", "review", "skip")
-FETCH_ALL = dict.fromkeys(CONFIDENCES, "fetch")  # an approved plan: fetch everything not skipped
+# an approved plan: fetch everything not skipped (read-only: it's every caller's default)
+FETCH_ALL = MappingProxyType(dict.fromkeys(CONFIDENCES, "fetch"))
 
 
 def track_request(row, review=False):
@@ -58,7 +61,12 @@ def tracks(mapping, trawlerr):
     for n, (job, idx) in mapping.items():
         if job not in statuses:
             statuses[job] = trawlerr.status(job)
-        out[int(n)] = statuses[job]["tracks"][idx]
+        found = statuses[job]["tracks"]
+        out[int(n)] = (
+            found[idx]
+            if isinstance(idx, int) and 0 <= idx < len(found)
+            else {"state": "unknown", "reason": "trawlerr no longer has this track"}
+        )
     return out
 
 

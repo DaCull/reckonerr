@@ -53,17 +53,29 @@ def carried(state, trawlerr, p):
     waiting = {str(n): mapping[str(n)] for n in pending if str(n) in mapping}
     if not waiting:
         return {}
-    prev_rows = {r["n"]: r for r in prev["rows"]}
     try:
         current = fetching.tracks(waiting, trawlerr)
     except Exception:  # noqa: BLE001 - trawlerr forgot the request: ask again
         return {}
+    prev_keys, keys = occurrences(prev["rows"]), occurrences(p["rows"])
     still = {
-        label(prev_rows[n]): waiting[str(n)]
+        prev_keys[n]: waiting[str(n)]
         for n, t in current.items()
-        if t["state"] in ("awaiting_review", "waiting_for_uploader")
+        if n in prev_keys and t["state"] in ("awaiting_review", "waiting_for_uploader")
     }
-    return {r["n"]: still[label(r)] for r in p["rows"] if not ready(r) and label(r) in still}
+    return {r["n"]: still[keys[r["n"]]] for r in p["rows"] if not ready(r) and keys[r["n"]] in still}
+
+
+def occurrences(rows):
+    """{row: (label, k)}: the k-th time this artist and title appear in the list. The
+    same song twice (a live and a studio version, or on purpose) stays two tracks,
+    and a re-run of the same list lines them up again."""
+    seen, out = {}, {}
+    for r in rows:
+        key = label(r)
+        seen[key] = seen.get(key, 0) + 1
+        out[r["n"]] = (key, seen[key])
+    return out
 
 
 def apply(p, trawlerr, delivery, state, *, policy=fetching.FETCH_ALL, skip=(), progress=lambda st: None, settings=None):

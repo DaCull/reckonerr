@@ -77,7 +77,17 @@ class Trawlerr:
         return http_json("POST", url, headers=self.headers, body=body)
 
     def status(self, job_id):
-        return self._get(f"/api/v1/requests/{job_id}")
+        """A request's status, checked once here so the rest of reckonerr can rely on
+        its shape: tracks is a list of dicts that each have a state."""
+        st = self._get(f"/api/v1/requests/{job_id}")
+        if not isinstance(st, dict):
+            raise ValueError(f"trawlerr sent no status for request {job_id}")
+        tracks = st.get("tracks") if isinstance(st.get("tracks"), list) else []
+        st["tracks"] = [
+            {**t, "state": t.get("state") or "unknown"} if isinstance(t, dict) else {"state": "unknown"} for t in tracks
+        ]
+        st["progress"] = str(st.get("progress") or "")
+        return st
 
     def wait(
         self, job_id, progress=lambda st: None, poll=5, *, sleep=time.sleep, stall_s=STALL_S, clock=time.monotonic

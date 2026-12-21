@@ -68,6 +68,7 @@ class Review:
 @dataclass
 class State:
     database: str = "/config/reckonerr.db"
+    keep_plans: int = 10  # plans kept per user and source (the newest applied one always stays)
 
 
 @dataclass
@@ -89,6 +90,7 @@ class Subscription:
     user: str = ""  # whose playlist (default: the only user)
     name: str = ""  # Navidrome playlist name (default: from the source)
     every: str = "daily"  # hourly, daily, weekly, or e.g. 6h, 2d (never more often than hourly)
+    at: str = ""  # for daily or longer: the time of day to run, "HH:MM" local (default: when it first ran)
     unsure: str = ""  # likely/doubtful/name-only tracks: fetch, review or skip (default: as [import])
     review_hours: float = 0  # how long a review waits (default: the user's, then [review])
     on_timeout: str = ""  # expire, accept or skip (likewise)
@@ -172,7 +174,7 @@ def load(path=None):
                 cfg.users.append(User(**u))
             continue
         if section == "subscriptions":
-            keys = {"source", "user", "name", "every", "unsure", "review_hours", "on_timeout", "queue_hours"}
+            keys = {"source", "user", "name", "every", "at", "unsure", "review_hours", "on_timeout", "queue_hours"}
             for s in values:
                 if "source" not in s or set(s) - keys:
                     raise ValueError(f"[[subscriptions]] entries need a source; known keys: {sorted(keys)}")
@@ -191,6 +193,8 @@ def load(path=None):
 
 def problems(cfg):
     out = []
+    if not isinstance(cfg.state.keep_plans, int) or isinstance(cfg.state.keep_plans, bool) or cfg.state.keep_plans < 1:
+        out.append("state.keep_plans: a whole number, 1 or more")
     if not cfg.trawlerr.api_key:
         out.append("trawlerr.api_key (trawlerr's own API key)")
     if not cfg.users:
@@ -206,6 +210,15 @@ def problems(cfg):
             s.interval_s  # noqa: B018 - validates
         except ValueError as e:
             out.append(str(e))
+        if s.at:
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", s.at):
+                out.append(f'subscription {s.label!r}: at = "HH:MM" (24-hour, local time)')
+            else:
+                try:
+                    if s.interval_s < 86400:
+                        out.append(f"subscription {s.label!r}: at only fits every = daily or longer")
+                except ValueError:
+                    pass
         if s.unsure and s.unsure not in ("fetch", "review", "skip"):
             out.append(f"subscription {s.label!r}: unsure must be fetch, review or skip")
         if s.user and s.user not in {u.name for u in cfg.users}:

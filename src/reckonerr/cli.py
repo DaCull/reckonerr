@@ -27,7 +27,7 @@ class Ctx:
     def state(self):
         if self._state is None:
             try:
-                self._state = State(self.cfg.state.database)
+                self._state = State(self.cfg.state.database, self.cfg.state.keep_plans)
             except sqlite3.Error as e:
                 raise ValueError(f"can't open {self.cfg.state.database}: {e}") from None
         return self._state
@@ -59,7 +59,7 @@ def _progress_fetch(step=10):
             return
         shown.update(bucket=bucket, waiting=waiting)
         print(
-            f"  trawlerr: {st['progress']} done" + (f", {waiting} waiting" if waiting else ""),
+            f"  trawlerr: {st.get('progress') or '?'} done" + (f", {waiting} waiting" if waiting else ""),
             file=sys.stderr,
             flush=True,
         )
@@ -129,9 +129,9 @@ def cmd_run(ctx, args):
 
 def ask_review(row, track):
     """One answer from the keyboard for a track waiting in trawlerr's review."""
-    e, r = row["entry"], track["review"]
+    e, r = row["entry"], track.get("review") or {}
     rec = track.get("recording") or {}
-    until = time.strftime("%H:%M", time.localtime(r["expires_at"]))
+    until = time.strftime("%H:%M", time.localtime(r["expires_at"])) if r.get("expires_at") else "soon"
     print(f"\n{row['n']:>3}. {e['artist']} - {e['title']} {mmss(e.get('length'))}  (answer by {until})")
     print(f"     why it's waiting: {row['why']}")
     ident = "identified" if rec.get("identified") else "not on MusicBrainz"
@@ -269,8 +269,12 @@ def cmd_subscriptions(ctx, _args):
         last = ctx.state.last_sync(subscriptions.key_of(sub, user))
         if last:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["last_run"]))
-            nxt = max(0, last["last_run"] + sub.interval_s - now)
-            print(f"{sub.label} ({user.name}, {sub.every}): last run {when}, next in {int(nxt // 60)} min")
+            nxt = subscriptions.next_run(sub, last["last_run"])
+            at = f" at {sub.at}" if sub.at else ""
+            print(
+                f"{sub.label} ({user.name}, {sub.every}{at}): last run {when}, "
+                f"next {time.strftime('%Y-%m-%d %H:%M', time.localtime(max(nxt, now)))}"
+            )
             print(f"    {last['summary']}" + (f"  (plan {last['plan_id']})" if last["plan_id"] else ""))
         else:
             print(f"{sub.label} ({user.name}, {sub.every}): not run yet")

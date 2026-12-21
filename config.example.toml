@@ -37,6 +37,7 @@ subscription_queue_hours = 48
 
 [state]
 database = "/config/reckonerr.db"
+keep_plans = 10                      # plans kept per user and source (the newest applied one always stays)
 
 # One entry per person. Playlists are created with that person's own Navidrome key
 # (Navidrome: user menu -> Players & API keys), so they belong to them.

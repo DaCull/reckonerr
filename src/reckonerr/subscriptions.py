@@ -31,7 +31,7 @@ def policy_for(cfg, sub):
 label = importer.label
 
 
-def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None):
+def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None, slot=None):
     """One run of one subscription; returns (plan, result)."""
     user = cfg.user(sub.user or None)
     src = sources.load(sub.source, cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
@@ -64,35 +64,59 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
         f"{len(result['missing'])} missing, "
         f"{len(skip)} retried later"
     )
-    state.record_sync(key_of(sub, user), t, plan_id, summary)
+    state.record_sync(key_of(sub, user), slot if slot is not None else t, plan_id, summary)
     return p, result
 
 
+def next_run(sub, last_run):
+    """When a subscription is next due, after the run scheduled for last_run: an
+    interval later, at the same clock time (or at `at`), so daily stays daily instead
+    of drifting later with every run."""
+    when = last_run + sub.interval_s
+    if sub.at and sub.interval_s >= 86400:
+        hour, minute = map(int, sub.at.split(":"))
+        day = time.localtime(when)
+        when = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, hour, minute, 0, 0, 0, -1))
+    return when
+
+
+def slot(sub, last_run, now):
+    """The scheduled time this run stands for, recorded instead of the moment it ran:
+    the due time, unless reckonerr was away for a whole interval or more (then now)."""
+    if last_run is None:
+        return now
+    due_at = next_run(sub, last_run)
+    return due_at if now - due_at < sub.interval_s else now
+
+
 def due(cfg, state, now):
+    """(subscription, the slot it runs for) for each one that's due."""
     for sub in cfg.subscriptions:
         try:
             user = cfg.user(sub.user or None)
+            sub.interval_s  # noqa: B018 - validates
         except ValueError as e:  # check-config says so too
             log.warning("subscription %s skipped: %s", sub.label, e)
             continue
         last = state.last_sync(key_of(sub, user))
-        if not last or now - last["last_run"] >= sub.interval_s:
-            yield sub
+        last_run = last["last_run"] if last else None
+        if last_run is None or now >= next_run(sub, last_run):
+            yield sub, slot(sub, last_run, now)
 
 
 def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
     """Run every subscription that's due; errors are logged, and a failed run waits
     for its next turn like a good one (no retry storms). Stops between subscriptions
     once `stop` (an Event) is set."""
-    for sub in list(due(cfg, state, now())):
+    for sub, at in list(due(cfg, state, now())):
         if stop is not None and stop.is_set():
             return
         user = cfg.user(sub.user or None)  # due() only yields subscriptions with a user
         try:
-            p, result = sync(cfg, trawlerr, state, navidrome_for, sub, now=now)
+            p, result = sync(cfg, trawlerr, state, navidrome_for, sub, now=now, slot=at)
             log.info("synced %s for %s: %s", sub.label, user.name, state.last_sync(key_of(sub, user))["summary"])
             if result["waiting"]:
                 log.info("  %d tracks wait for review: reckonerr import review %s", len(result["waiting"]), p["id"])
         except Exception as e:  # noqa: BLE001 - one bad source shouldn't stop the others
             log.warning("sync of %s for %s failed: %s", sub.label, user.name, e)
-            state.record_sync(key_of(sub, user), now(), None, f"failed: {e}")
+            state.record_sync(key_of(sub, user), at, None, f"failed: {e}")

@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.5, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.6, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Import
 
@@ -19,7 +19,7 @@ Sources:
 | Exportify CSV (Spotify playlists) | ISRC: the exact recording, via MusicBrainz |
 | ListenBrainz playlist (URL, `lb:<playlist mbid>`, or a saved `.jspf`) | MusicBrainz recording ID: exact |
 | M3U / M3U8 | `#EXTINF` "Artist - Title" (or the file name) and length |
-| Text file | one "Artist - Title" per line |
+| Text file | one "Artist - Title" per line (a leading track number such as `01 - ` or `3.` is dropped, so give a title that starts with a number and a dash its artist: `Artist - 9 - Title`) |
 
 Two steps, so nothing downloads until you've looked:
 
@@ -67,8 +67,13 @@ every = "daily"            # hourly, daily, weekly, or e.g. 6h (never more often
 [[subscriptions]]
 source = "lb:weekly-exploration"   # also lb:weekly-jams, lb:daily-jams: always the newest one
 every = "daily"
+at = "06:30"               # daily or longer: the time of day (local); default: when it first ran
 unsure = "skip"            # unsure tracks: fetch, review or skip (default: as [import])
 ```
+
+A subscription keeps to its schedule: "daily" runs at the same time each day
+instead of drifting later with every run (after reckonerr was down for longer than
+the interval, it runs at once and keeps that time).
 
 Unsure tracks a subscription holds for review wait 48 hours by default, then are
 skipped (searched again at the next day's retry); `[review]` sets the defaults, and a
@@ -120,7 +125,10 @@ docker exec reckonerr reckonerr import plan /config/imports/Road\ Trip.csv
 
 Configuration: [config.example.toml](config.example.toml), at
 `/config/reckonerr.toml` (keep it `chmod 600`). No dependencies beyond Python's
-standard library.
+standard library. Set the container's time zone (`TZ=America/Phoenix`, say, under
+`environment:` in compose) so times in reckonerr's output, like "answer by 14:03",
+are local. reckonerr keeps the newest `[state] keep_plans` (10) plans for each user
+and source; the newest applied one always stays.
 
 ## Development
 

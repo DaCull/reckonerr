@@ -128,3 +128,90 @@ def test_subscriptions_need_a_user_when_there_are_several(tmp_path):
 def test_state_uses_wal(tmp_path):
     State(str(tmp_path / "s.db"))
     assert sqlite3.connect(tmp_path / "s.db").execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_plans_are_kept_to_a_number_and_found_by_request_quickly(tmp_path):
+    from types import SimpleNamespace
+
+    state = State(str(tmp_path / "s.db"), keep_plans=3)
+    src = SimpleNamespace(key="lb:x", ref="a list")
+    ids = []
+    for i in range(6):
+        pid = state.save_plan("me", src, "List", [{"n": 1}])
+        ids.append(pid)
+        if i in (0, 1):  # the two oldest were applied
+            state.mark_applied(pid, {"trawlerr_request": f"req{i}"})
+    state.mark_applied(ids[-1], {"trawlerr_request": "req5"})  # the newest too: prunes
+    left = {r[0] for r in state.conn.execute("SELECT id FROM plans")}
+    assert left == set(ids[3:])  # the newest three (the newest applied is among them)
+    assert state.plan("req5")["id"] == ids[-1] and state.plan("req0") is None
+    plan = state.conn.execute("EXPLAIN QUERY PLAN SELECT * FROM plans WHERE trawlerr_request = 'x'").fetchall()
+    assert any("plans_request" in str(tuple(r)) for r in plan)
+
+
+def test_an_old_state_database_gets_the_request_column_filled(tmp_path):
+    db = str(tmp_path / "s.db")
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE plans (id TEXT PRIMARY KEY, user TEXT NOT NULL, source_key TEXT NOT NULL,"
+        " source_ref TEXT NOT NULL, name TEXT NOT NULL, created REAL NOT NULL, rows TEXT NOT NULL,"
+        " applied REAL, result TEXT);"
+        "INSERT INTO plans VALUES ('p1', 'me', 'k', 'r', 'n', 1, '[]', 2, '{\"trawlerr_request\": \"abc\"}');"
+    )
+    conn.commit()
+    conn.close()
+    assert State(db).plan("abc")["id"] == "p1"
+
+
+def test_a_status_with_missing_fields_is_made_safe():
+    httpd, url, _ = server(lambda h: (200, {}, b'{"tracks": [{"n": 1}, "junk"]}'))
+    try:
+        st = Trawlerr(url, "k").status("job")
+    finally:
+        httpd.shutdown()
+    assert st["tracks"] == [{"n": 1, "state": "unknown"}, {"state": "unknown"}] and st["progress"] == ""
+    from reckonerr import fetching
+
+    class T:
+        def status(self, job):
+            return {"tracks": [{"state": "fetched"}], "progress": "1/1"}
+
+    out = fetching.tracks({"1": ["job", 0], "2": ["job", 5]}, T())
+    assert out[1]["state"] == "fetched" and out[2]["state"] == "unknown"  # gone from trawlerr: no crash
+
+
+def test_the_same_song_twice_stays_two_tracks():
+    rows = [{"n": n, "entry": {"artist": a, "title": t}} for n, a, t in
+            ((1, "Example Band", "Night Drive"), (2, "Other", "Song"), (3, "Example Band", "Night Drive"))]  # fmt: skip
+    keys = importer.occurrences(rows)
+    assert keys[1] == ("example band - night drive", 1) and keys[3] == ("example band - night drive", 2)
+
+
+def test_daily_stays_at_the_same_time():
+    import time as t
+
+    sub = config.Subscription("lb:weekly-jams", every="daily")
+    last = t.mktime((2026, 12, 20, 9, 0, 0, 0, 0, -1))
+    run_at = last + 86400 + 90  # ran a minute and a half late
+    assert subscriptions.slot(sub, last, run_at) == last + 86400  # recorded on time: no drift
+    assert subscriptions.slot(sub, last, last + 3 * 86400) == last + 3 * 86400  # away for days: re-anchor
+    assert subscriptions.slot(sub, None, 123.0) == 123.0
+    sub.at = "04:30"
+    nxt = t.localtime(subscriptions.next_run(sub, last))
+    assert (nxt.tm_mday, nxt.tm_hour, nxt.tm_min) == (21, 4, 30)
+    cfg = config.Config()
+    cfg.users = [config.User("me", "k")]
+    cfg.trawlerr.api_key = "k"
+    cfg.subscriptions = [
+        config.Subscription("lb:weekly-jams", at="25:00"),
+        config.Subscription("lb:x", every="6h", at="04:00"),
+    ]
+    problems = " ".join(config.problems(cfg))
+    assert "HH:MM" in problems and "daily or longer" in problems
+
+
+def test_the_default_fetch_policy_cant_be_changed_by_accident():
+    from reckonerr import fetching
+
+    with pytest.raises(TypeError):
+        fetching.FETCH_ALL["exact"] = "skip"

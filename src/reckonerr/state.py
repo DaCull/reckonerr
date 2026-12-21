@@ -27,15 +27,25 @@ CREATE TABLE IF NOT EXISTS playlists (
 
 
 class State:
-    def __init__(self, path):
+    def __init__(self, path, keep_plans=10):
         self.conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
         if path != ":memory:":  # the serve container and `docker exec` runs share this file
             self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA busy_timeout = 30000")
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
+        self.keep_plans = keep_plans
         with self.lock:
             self.conn.executescript(SCHEMA)
+            if "trawlerr_request" not in {r[1] for r in self.conn.execute("PRAGMA table_info(plans)")}:  # < 0.6
+                self.conn.execute("ALTER TABLE plans ADD COLUMN trawlerr_request TEXT")
+                self.conn.execute(
+                    "UPDATE plans SET trawlerr_request = json_extract(result, '$.trawlerr_request') "
+                    "WHERE result IS NOT NULL"
+                )
+            self.conn.execute("CREATE INDEX IF NOT EXISTS plans_request ON plans (trawlerr_request)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS plans_source ON plans (user, source_key, created)")
+            self.conn.commit()
 
     def _exec(self, sql, args=()):
         with self.lock:
@@ -58,7 +68,7 @@ class State:
     def plan(self, plan_id):
         """A plan by its own ID, or by the trawlerr request its run made."""
         p = self._one("SELECT * FROM plans WHERE id = ?", (plan_id,)) or self._one(
-            "SELECT * FROM plans WHERE json_extract(result, '$.trawlerr_request') = ? ORDER BY applied DESC",
+            "SELECT * FROM plans WHERE trawlerr_request = ? ORDER BY applied DESC",
             (plan_id,),
         )
         if p:
@@ -79,15 +89,38 @@ class State:
         return p
 
     def mark_applied(self, plan_id, result, rows=None):
+        request = (result or {}).get("trawlerr_request")
         if rows is None:
             self._exec(
-                "UPDATE plans SET applied = ?, result = ? WHERE id = ?", (time.time(), json.dumps(result), plan_id)
+                "UPDATE plans SET applied = ?, result = ?, trawlerr_request = ? WHERE id = ?",
+                (time.time(), json.dumps(result), request, plan_id),
             )
         else:
             self._exec(
-                "UPDATE plans SET applied = ?, result = ?, rows = ? WHERE id = ?",
-                (time.time(), json.dumps(result), json.dumps(rows), plan_id),
+                "UPDATE plans SET applied = ?, result = ?, rows = ?, trawlerr_request = ? WHERE id = ?",
+                (time.time(), json.dumps(result), json.dumps(rows), request, plan_id),
             )
+        p = self._one("SELECT user, source_key FROM plans WHERE id = ?", (plan_id,))
+        if p:
+            self.prune(p["user"], p["source_key"])
+
+    def prune(self, user, source_key):
+        """Keep the newest keep_plans plans for this user and source; the newest applied
+        one always stays (carry-over and the newer-run guard read it). Returns how many went."""
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id, applied FROM plans WHERE user = ? AND source_key = ? ORDER BY created DESC",
+                (user, source_key),
+            ).fetchall()
+            keep = {r["id"] for r in rows[: self.keep_plans]}
+            newest_applied = next((r["id"] for r in rows if r["applied"]), None)
+            if newest_applied:
+                keep.add(newest_applied)
+            gone = [r["id"] for r in rows if r["id"] not in keep]
+            if gone:
+                self.conn.executemany("DELETE FROM plans WHERE id = ?", [(g,) for g in gone])
+                self.conn.commit()
+        return len(gone)
 
     def playlist_for(self, user, source_key):
         return self._one("SELECT * FROM playlists WHERE user = ? AND source_key = ?", (user, source_key))
