@@ -131,3 +131,17 @@ ruff check src tests && ruff format src tests
 ```
 
 Examples and tests use placeholder names or public-domain music only.
+
+## License
+
+Copyright (C) 2026 DaCull
+
+reckonerr is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+If you run a modified reckonerr that other people use over a network, the AGPL
+asks you to offer them its source (section 13).
