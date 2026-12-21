@@ -36,6 +36,13 @@ class Trawlerr:
     def _get(self, path, params=None):
         return http_json("GET", self.url + path, params=params, headers=self.headers)
 
+    def key_kind(self):
+        """ "fetch" (the bots' key), "key" (trawlerr's admin key), or None if unknown."""
+        try:
+            return (self._get("/api/v1/me") or {}).get("how") or None
+        except Exception:  # noqa: BLE001 - an older trawlerr, or the web UI turned off
+            return None
+
     def health(self):
         return http_json("GET", self.url + "/api/v1/health")
 

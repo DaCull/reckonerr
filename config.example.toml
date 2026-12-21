@@ -3,7 +3,7 @@
 
 [trawlerr]
 url = "http://trawlerr:7979"
-api_key = ""                 # trawlerr's own API key ([server] api_key in trawlerr.toml)
+api_key = ""                 # trawlerr's fetch key ([server] fetch_api_key in trawlerr.toml), not its admin key
 
 [navidrome]
 url = "http://navidrome:4533"

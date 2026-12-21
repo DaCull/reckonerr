@@ -202,6 +202,9 @@ def cmd_check_config(ctx, _args):
     try:
         print(f"trawlerr: {ctx.trawlerr.health().get('version')} at {ctx.cfg.trawlerr.url}")
         ctx.trawlerr.require_version()
+        if ctx.trawlerr.key_kind() == "key":
+            print("trawlerr: warning: this is trawlerr's admin key; give reckonerr its fetch key")
+            print("          ([server] fetch_api_key in trawlerr.toml), so a bot can't approve or remove anything")
     except RuntimeError as e:
         print(f"trawlerr: {e}")
         bad.append("trawlerr")
