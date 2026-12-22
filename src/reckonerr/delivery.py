@@ -30,15 +30,20 @@ class NavidromePlaylist(Delivery):
         return bool(self.state.playlist_for(self.user.name, key))
 
     def publish(self, key, name, song_ids, note):
+        with self.state.only_one(f"playlist {self.user.name}|{key}", wait=True):  # or two runs each make one
+            playlist_id = self._put(key, name, song_ids)
+        stamp = time.strftime("%Y-%m-%d", time.localtime(self.now()))
+        try:
+            self.nav.describe(playlist_id, f"{note} Updated {stamp}.")
+        except (HttpError, OSError) as e:  # only the comment: the songs are in place
+            log.info("setting the comment on %s failed: %s", name, e)
+        return playlist_id
+
+    def _put(self, key, name, song_ids):
         known = self.state.playlist_for(self.user.name, key)
         if known and self.nav.exists(known["playlist_id"]):
             playlist_id = self.nav.replace(known["playlist_id"], song_ids)
         else:
             playlist_id = self.nav.create(name, song_ids)
         self.state.remember_playlist(self.user.name, key, playlist_id, name)  # at once: or the next run makes another
-        stamp = time.strftime("%Y-%m-%d", time.localtime(self.now()))
-        try:
-            self.nav.describe(playlist_id, f"{note} Updated {stamp}.")
-        except (HttpError, OSError) as e:  # only the comment: the songs are in place
-            log.info("setting the comment on %s failed: %s", name, e)
         return playlist_id

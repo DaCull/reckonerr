@@ -94,7 +94,8 @@ A subscription keeps to its schedule: "daily" runs at the same time each day
 instead of drifting later with every run (after reckonerr was down for longer than
 the interval, it runs at once and keeps that time).
 A run that fails (Navidrome restarting, say) is tried again every hour, up to five
-times, before it waits for its next turn.
+times, before it waits for its next turn. A subscription is never synced by two runs
+at once: `reckonerr sync` skips one the service is busy with, and the other way round.
 
 Unsure tracks a subscription holds for review wait 48 hours by default, then are
 skipped (searched again at the next day's retry); `[review]` sets the defaults, and a

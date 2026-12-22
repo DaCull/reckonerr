@@ -1,6 +1,10 @@
 """What reckonerr remembers: plans, and which Navidrome playlist each source became."""
 
+import contextlib
+import fcntl
+import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -34,7 +38,7 @@ class State:
         self.conn.execute("PRAGMA busy_timeout = 30000")
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
-        self.keep_plans = keep_plans
+        self.keep_plans, self.path = keep_plans, path
         with self.lock:
             self.conn.executescript(SCHEMA)
             if "tries" not in {r[1] for r in self.conn.execute("PRAGMA table_info(syncs)")}:  # < 0.7
@@ -49,6 +53,27 @@ class State:
             self.conn.execute("CREATE INDEX IF NOT EXISTS plans_request ON plans (trawlerr_request)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS plans_source ON plans (user, source_key, created)")
             self.conn.commit()
+
+    @contextlib.contextmanager
+    def only_one(self, what, wait=False):
+        """Hold `what` for this run alone, also against other processes (the service and a
+        `docker exec`). Yields False, or waits its turn with wait=True, if another has
+        it. The system frees it when a run ends, however it ends."""
+        if self.path == ":memory:":  # nobody else can see it
+            yield True
+            return
+        name = hashlib.sha256(what.encode()).hexdigest()[:12]
+        # opened for reading: a run as another user can hold a file it couldn't write
+        fd = os.open(f"{self.path}.{name}.lock", os.O_RDONLY | os.O_CREAT, 0o644)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+        finally:
+            os.close(fd)
 
     def _exec(self, sql, args=()):
         with self.lock:

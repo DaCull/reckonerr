@@ -1,6 +1,7 @@
 """What the full audit (0.7) found: each of these failed before the fix."""
 
 import json
+import os
 
 import pytest
 from test_hardening import server
@@ -182,3 +183,53 @@ def test_old_misses_are_forgotten(tmp_path):
     state.note_miss("me", "lb:x", "a", 0)
     state.note_miss("me", "lb:x", "b", 90 * 86400)
     assert state._one("SELECT count(*) AS n FROM misses")["n"] == 1
+
+
+def test_two_processes_making_the_same_playlist_make_one(tmp_path):
+    """The service and a `docker exec` run share the state file, not memory."""
+    import threading
+    import time
+
+    class Slow(Nav):
+        def create(self, name, songs):
+            time.sleep(0.2)
+            return super().create(name, songs)
+
+    nav = Slow()
+    nav.describe = lambda *a: None
+    states = [State(str(tmp_path / "s.db")) for _ in range(3)]
+    runs = [
+        threading.Thread(target=NavidromePlaylist(nav, s, config.User("me")).publish, args=("lb:x", "Mine", ["a"], "n"))
+        for s in states
+    ]
+    [t.start() for t in runs]
+    [t.join() for t in runs]
+    assert len(nav.lists) == 1
+
+
+def test_a_sync_already_running_elsewhere_isnt_run_twice(tmp_path):
+    import subprocess
+    import sys
+
+    cfg, state = setup(tmp_path, {"source": "lb:x"}, {"source": "lb:y"})
+    key = subscriptions.key_of(cfg.subscriptions[0], cfg.users[0])
+    code = (
+        "import sys; from reckonerr.state import State\n"
+        f"with State({str(tmp_path / 's.db')!r}).only_one('sync ' + {key!r}):\n"
+        "    print('locked', flush=True); sys.stdin.read()"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    other = subprocess.Popen(
+        [sys.executable, "-c", code], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert other.stdout.readline() == "locked\n"
+        with pytest.raises(subscriptions.Running):
+            subscriptions.sync(cfg, None, state, None, cfg.subscriptions[0])
+        subscriptions.run_due(cfg, None, state, None, now=lambda: 10**9)
+        assert state.last_sync(key) is None  # no failure noted: it's simply looked at again
+    finally:
+        other.kill()  # even a killed run lets go
+        other.wait()
+    with state.only_one("sync " + key):
+        pass

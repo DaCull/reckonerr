@@ -18,6 +18,10 @@ RETRY_S, RETRIES = 3600, 5  # a failed run is tried again hourly, this many time
 UNSURE = ("likely", "doubtful", "name only")
 
 
+class Running(RuntimeError):
+    """This subscription is being synced by another run right now."""
+
+
 def key_of(sub, user):
     return f"{user.name}|{sub.source}"
 
@@ -33,8 +37,16 @@ label = importer.label
 
 
 def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None, slot=None):
-    """One run of one subscription; returns (plan, result)."""
+    """One run of one subscription; returns (plan, result). Running if another run (the
+    schedule, or one started by hand) is at it."""
     user = cfg.user(sub.user or None)
+    with state.only_one("sync " + key_of(sub, user)) as mine:
+        if not mine:
+            raise Running(f"{sub.label} is being synced for {user.name} already")
+        return _sync(cfg, trawlerr, state, navidrome_for, sub, user=user, now=now, progress=progress, slot=slot)
+
+
+def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot):
     src = sources.load(sub.source, cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
     name = sub.name or src.title
     rows = importer.plan(src, trawlerr, user=user.name)
@@ -121,6 +133,8 @@ def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
             log.info("synced %s for %s: %s", sub.label, user.name, state.last_sync(key_of(sub, user))["summary"])
             if result["waiting"]:
                 log.info("  %d tracks wait for review: reckonerr import review %s", len(result["waiting"]), p["id"])
+        except Running as e:  # not a failure: still due next time, unless that run saw to it
+            log.info("%s", e)
         except Exception as e:  # noqa: BLE001 - one bad source shouldn't stop the others
             log.warning("sync of %s for %s failed: %s", sub.label, user.name, e)
             last = state.last_sync(key_of(sub, user))

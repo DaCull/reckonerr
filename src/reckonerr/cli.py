@@ -266,7 +266,13 @@ def cmd_sync(ctx, args):
     for sub in _pick_subs(ctx, args.which):
         user = ctx.cfg.user(sub.user or None)
         print(f"syncing {sub.label} for {user.name}", file=sys.stderr)
-        p, result = subscriptions.sync(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, sub, progress=_progress_fetch())
+        try:
+            p, result = subscriptions.sync(
+                ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, sub, progress=_progress_fetch()
+            )
+        except subscriptions.Running as e:
+            print(f"skipped: {e}", file=sys.stderr)
+            continue
         print(importer.result_report(p, result))
 
 
