@@ -6,6 +6,24 @@ library yet. Playlists land in Navidrome, under each person's own account.
 
 Status: v0.6, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
+## Written mostly by AI: human review wanted
+
+This code is written primarily by AI models (Claude and Qwen). I steer the project,
+decide how it should behave, and run it on my own server, and I'm doing my best to
+make it a quality product. But I'm not a programmer: on a good day I know barely
+enough Python to follow along.
+
+It has automated tests, and AI models have reviewed it, but as far as I know no
+experienced developer has. reckonerr creates and overwrites
+playlists in your Navidrome account, and asks trawlerr to download music. Decide for
+yourself whether to trust it with yours.
+
+If you do know what you're doing, a review would be very much appreciated, whether
+it's one function or the whole design. The places where a mistake would hurt most are
+the API clients (`clients.py`, `util.py`), the scheduler (`subscriptions.py`)
+and how playlists get replaced (`delivery.py`). Please open an issue or a pull request; blunt is
+fine. For security problems, see [SECURITY.md](SECURITY.md).
+
 ## Import
 
 Turns a playlist from elsewhere into a Navidrome playlist with the same tracks in
