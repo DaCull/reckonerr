@@ -11,7 +11,8 @@ import urllib.request
 
 class HttpError(Exception):
     def __init__(self, status, url, body=""):
-        super().__init__(f"HTTP {status} for {url.split('?')[0]}: {body[:200]}")
+        url = url.split("?")[0]  # the query can hold a Navidrome key
+        super().__init__(f"HTTP {status} for {url}: {body[:200]}")
         self.status, self.url, self.body = status, url, body
 
 

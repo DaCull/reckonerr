@@ -1,6 +1,7 @@
 """Command line: reckonerr import plan|apply|run|review|show, sync, subscriptions, playlists, check-config, serve."""
 
 import argparse
+import builtins
 import contextlib
 import json
 import logging
@@ -15,6 +16,15 @@ from .availability import mmss
 from .clients import Navidrome, Trawlerr
 from .delivery import NavidromePlaylist
 from .state import State
+from .util import HttpError
+
+# control characters (but tab, new line and the progress line's return): file names come
+# from strangers on Soulseek, and escape codes in one could rewrite the terminal
+CONTROL = {c: None for c in (*range(32), *range(127, 160)) if c not in (9, 10, 13)}
+
+
+def print(*args, **kw):  # noqa: A001 - every line this program shows goes through here
+    builtins.print(*(a.translate(CONTROL) if isinstance(a, str) else a for a in args), **kw)
 
 
 class Ctx:
@@ -269,7 +279,7 @@ def cmd_subscriptions(ctx, _args):
         last = ctx.state.last_sync(subscriptions.key_of(sub, user))
         if last:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["last_run"]))
-            nxt = subscriptions.next_run(sub, last["last_run"])
+            nxt = last["retry_at"] or subscriptions.next_run(sub, last["last_run"])
             at = f" at {sub.at}" if sub.at else ""
             print(
                 f"{sub.label} ({user.name}, {sub.every}{at}): last run {when}, "
@@ -332,11 +342,10 @@ def main(argv=None):
     sub.add_parser("subscriptions", help="list subscriptions and their last runs").set_defaults(fn=cmd_subscriptions)
 
     args = ap.parse_args(argv)
-    cfg = config.load(args.config)
     try:
-        rc = args.fn(Ctx(cfg), args)
+        rc = args.fn(Ctx(config.load(args.config)), args)
         return rc if isinstance(rc, int) else 0
-    except ValueError as e:
+    except (ValueError, RuntimeError, HttpError, OSError, sqlite3.Error) as e:
         sys.exit(f"reckonerr: {e}")
 
 

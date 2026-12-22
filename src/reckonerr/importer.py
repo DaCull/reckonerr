@@ -29,7 +29,10 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
         "held_back": list(skipped_by_policy),
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
     }
-    if ids or delivery.known(p["source_key"]):  # an existing playlist follows, even to empty
+    # every song is there, but trawlerr couldn't get Navidrome's IDs for them: that's a
+    # hiccup, not an empty playlist
+    unfound = any(t["state"] in ("in_library", "fetched") and not t.get("navidrome_id") for t in current.values())
+    if ids or (delivery.known(p["source_key"]) and not unfound):  # an existing playlist follows, even to empty
         note = f"Imported by reckonerr from {p['source_ref']}: {len(ids)} of {len(rows)} tracks."
         if not ids:
             note += " None of them are playable right now."

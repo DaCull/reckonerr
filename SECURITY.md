@@ -17,7 +17,9 @@ releases (0.x): there are no backported fixes.
 - reckonerr listens on no port: it's a client and a scheduler.
 - Give it trawlerr's **fetch key**, not the admin key: `reckonerr check-config`
   warns if it has the admin key. With the fetch key it can only read, ask for
-  tracks and answer their reviews, never approve album downloads or delete files.
+  tracks and answer their reviews (rejecting a wrong download deletes that file,
+  unless someone has starred it or rated it 4 or 5). It can never approve album
+  downloads or remove anything else.
 - Each user's Navidrome API key comes from their own account, and every playlist
   belongs to that user.
 - Keys live in `reckonerr.toml` (keep it `chmod 600`) or the environment. Requests

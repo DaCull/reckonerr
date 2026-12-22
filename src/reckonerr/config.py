@@ -1,5 +1,7 @@
 """One TOML config file; API keys may also come from the environment."""
 
+import dataclasses
+import math
 import os
 import re
 import tomllib
@@ -150,6 +152,18 @@ class Config:
         }
 
 
+def check_types(cls, values, where):
+    """Each setting must be the kind of value its field is (ValueError naming it)."""
+    kinds = {str: "a text", int: "a whole number", float: "a number"}
+    for f in dataclasses.fields(cls):
+        if f.name not in values or f.type not in kinds:
+            continue
+        v = values[f.name]
+        fits = isinstance(v, (int, float) if f.type is float else f.type) and not isinstance(v, bool)
+        if not fits or (f.type is not str and not math.isfinite(v)):
+            raise ValueError(f"{where} {f.name} must be {kinds[f.type]} (not {v!r})")
+
+
 def load(path=None):
     path = path or os.environ.get("RECKONERR_CONFIG", DEFAULT_PATH)
     raw = {}
@@ -160,6 +174,7 @@ def load(path=None):
     for section, values in raw.items():
         if section == "users":
             for u in values:
+                check_types(User, u, "[[users]]")
                 unknown = set(u) - {
                     "name",
                     "navidrome_api_key",
@@ -176,6 +191,7 @@ def load(path=None):
         if section == "subscriptions":
             keys = {"source", "user", "name", "every", "at", "unsure", "review_hours", "on_timeout", "queue_hours"}
             for s in values:
+                check_types(Subscription, s, "[[subscriptions]]")
                 if "source" not in s or set(s) - keys:
                     raise ValueError(f"[[subscriptions]] entries need a source; known keys: {sorted(keys)}")
                 cfg.subscriptions.append(Subscription(**s))
@@ -183,9 +199,11 @@ def load(path=None):
         target = getattr(cfg, "import_" if section == "import" else section, None)
         if target is None:
             raise ValueError(f"unknown config section [{section}] in {path}")
-        for key, value in values.items():
+        for key in values:
             if not hasattr(target, key):
                 raise ValueError(f"unknown setting {section}.{key} in {path}")
+        check_types(type(target), values, f"[{section}]")
+        for key, value in values.items():
             setattr(target, key, value)
     cfg.trawlerr.api_key = os.environ.get("RECKONERR_TRAWLERR_API_KEY", cfg.trawlerr.api_key)
     return cfg

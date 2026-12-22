@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.6, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.7, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -93,6 +93,8 @@ unsure = "skip"            # unsure tracks: fetch, review or skip (default: as [
 A subscription keeps to its schedule: "daily" runs at the same time each day
 instead of drifting later with every run (after reckonerr was down for longer than
 the interval, it runs at once and keeps that time).
+A run that fails (Navidrome restarting, say) is tried again every hour, up to five
+times, before it waits for its next turn.
 
 Unsure tracks a subscription holds for review wait 48 hours by default, then are
 skipped (searched again at the next day's retry); `[review]` sets the defaults, and a

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 
 from .util import http_json
@@ -203,7 +204,8 @@ def listenbrainz(playlist_mbid, lb_url, token, ref):
 def created_for(kind, lb_url, lb_user, ref):
     if not lb_user:
         raise ValueError(f"{ref} needs the user's listenbrainz_user in the config")
-    data = http_json("GET", f"{lb_url.rstrip('/')}/1/user/{lb_user}/playlists/createdfor", params={"count": 100})
+    who = urllib.parse.quote(lb_user, safe="")
+    data = http_json("GET", f"{lb_url.rstrip('/')}/1/user/{who}/playlists/createdfor", params={"count": 100})
     want = CREATED_FOR[kind]
     found = []
     for item in (data or {}).get("playlists") or []:

@@ -121,8 +121,12 @@ class Navidrome:
         self.url, self.api_key = url.rstrip("/"), api_key
 
     def _call(self, endpoint, **params):
+        """Reads are repeated when the server is briefly unwell; changes never are
+        (Subsonic makes changes with GET too, and one may have been carried out
+        although its answer was an error)."""
+        retries = 2 if endpoint.startswith("get") or endpoint in ("ping", "tokenInfo") else 0
         base = {"apiKey": self.api_key, "v": "1.16.1", "c": f"reckonerr-{__version__}", "f": "json"}
-        data = http_json("GET", f"{self.url}/rest/{endpoint}", params={**base, **params})
+        data = http_json("GET", f"{self.url}/rest/{endpoint}", params={**base, **params}, retries=retries)
         resp = (data or {}).get("subsonic-response") or {}
         if resp.get("status") != "ok":
             err = resp.get("error") or {}
@@ -151,7 +155,9 @@ class Navidrome:
 
     def create(self, name, song_ids):
         pl = self._call("createPlaylist", name=name, songId=list(song_ids)).get("playlist") or {}
-        return pl.get("id")
+        if not pl.get("id"):  # going on without it would make another one at every run
+            raise HttpError(400, "createPlaylist", "Navidrome didn't say which playlist it made")
+        return pl["id"]
 
     def replace(self, playlist_id, song_ids):
         """Make the playlist hold exactly these songs, in order, keeping its ID (so

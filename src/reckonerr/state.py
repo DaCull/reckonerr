@@ -37,6 +37,9 @@ class State:
         self.keep_plans = keep_plans
         with self.lock:
             self.conn.executescript(SCHEMA)
+            if "tries" not in {r[1] for r in self.conn.execute("PRAGMA table_info(syncs)")}:  # < 0.7
+                self.conn.execute("ALTER TABLE syncs ADD COLUMN retry_at REAL")
+                self.conn.execute("ALTER TABLE syncs ADD COLUMN tries INTEGER NOT NULL DEFAULT 0")
             if "trawlerr_request" not in {r[1] for r in self.conn.execute("PRAGMA table_info(plans)")}:  # < 0.6
                 self.conn.execute("ALTER TABLE plans ADD COLUMN trawlerr_request TEXT")
                 self.conn.execute(
@@ -142,10 +145,11 @@ class State:
     def last_sync(self, key):
         return self._one("SELECT * FROM syncs WHERE key = ?", (key,))
 
-    def record_sync(self, key, when, plan_id, summary):
+    def record_sync(self, key, when, plan_id, summary, *, retry_at=None, tries=0):
+        """retry_at: a failed run's next try, before its next turn; tries: how many it had."""
         self._exec(
-            "INSERT OR REPLACE INTO syncs (key, last_run, plan_id, summary) VALUES (?, ?, ?, ?)",
-            (key, when, plan_id, summary),
+            "INSERT OR REPLACE INTO syncs (key, last_run, plan_id, summary, retry_at, tries) VALUES (?, ?, ?, ?, ?, ?)",
+            (key, when, plan_id, summary, retry_at, tries),
         )
 
     def recent_miss(self, user, source_key, label, now, within_s):
@@ -159,6 +163,7 @@ class State:
             "INSERT OR REPLACE INTO misses (user, source_key, label, last_try) VALUES (?, ?, ?, ?)",
             (user, source_key, label, when),
         )
+        self._exec("DELETE FROM misses WHERE last_try < ?", (when - 30 * 86400,))  # only the last day's matter
 
     def clear_miss(self, user, source_key, label):
         self._exec("DELETE FROM misses WHERE user = ? AND source_key = ? AND label = ?", (user, source_key, label))

@@ -1,7 +1,12 @@
 """Delivery layer: where a bot's tracks end up. Today a Navidrome playlist; a live
 session queue will be another delivery with the same shape."""
 
+import logging
 import time
+
+from .util import HttpError
+
+log = logging.getLogger("reckonerr")
 
 
 class Delivery:
@@ -30,7 +35,10 @@ class NavidromePlaylist(Delivery):
             playlist_id = self.nav.replace(known["playlist_id"], song_ids)
         else:
             playlist_id = self.nav.create(name, song_ids)
+        self.state.remember_playlist(self.user.name, key, playlist_id, name)  # at once: or the next run makes another
         stamp = time.strftime("%Y-%m-%d", time.localtime(self.now()))
-        self.nav.describe(playlist_id, f"{note} Updated {stamp}.")
-        self.state.remember_playlist(self.user.name, key, playlist_id, name)
+        try:
+            self.nav.describe(playlist_id, f"{note} Updated {stamp}.")
+        except (HttpError, OSError) as e:  # only the comment: the songs are in place
+            log.info("setting the comment on %s failed: %s", name, e)
         return playlist_id

@@ -14,6 +14,7 @@ from .delivery import NavidromePlaylist
 
 log = logging.getLogger("reckonerr")
 MISS_RETRY_S = 86400
+RETRY_S, RETRIES = 3600, 5  # a failed run is tried again hourly, this many times
 UNSURE = ("likely", "doubtful", "name only")
 
 
@@ -94,19 +95,22 @@ def due(cfg, state, now):
     for sub in cfg.subscriptions:
         try:
             user = cfg.user(sub.user or None)
-            sub.interval_s  # noqa: B018 - validates
-        except ValueError as e:  # check-config says so too
+            last = state.last_sync(key_of(sub, user))
+            last_run = last["last_run"] if last else None
+            is_due = now >= next_run(sub, now if last_run is None else last_run)
+            this_slot = slot(sub, last_run, now)
+        except (ValueError, TypeError, AttributeError) as e:  # check-config says so too
             log.warning("subscription %s skipped: %s", sub.label, e)
             continue
-        last = state.last_sync(key_of(sub, user))
-        last_run = last["last_run"] if last else None
-        if last_run is None or now >= next_run(sub, last_run):
-            yield sub, slot(sub, last_run, now)
+        if last_run is None or is_due:
+            yield sub, this_slot
+        elif last["retry_at"] and now >= last["retry_at"]:
+            yield sub, last_run  # the run that failed, again: the schedule stays as it was
 
 
 def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
-    """Run every subscription that's due; errors are logged, and a failed run waits
-    for its next turn like a good one (no retry storms). Stops between subscriptions
+    """Run every subscription that's due; errors are logged, and a failed run is tried
+    again hourly a few times before it waits for its next turn. Stops between subscriptions
     once `stop` (an Event) is set."""
     for sub, at in list(due(cfg, state, now())):
         if stop is not None and stop.is_set():
@@ -119,4 +123,7 @@ def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
                 log.info("  %d tracks wait for review: reckonerr import review %s", len(result["waiting"]), p["id"])
         except Exception as e:  # noqa: BLE001 - one bad source shouldn't stop the others
             log.warning("sync of %s for %s failed: %s", sub.label, user.name, e)
-            state.record_sync(key_of(sub, user), at, None, f"failed: {e}")
+            last = state.last_sync(key_of(sub, user))
+            tries = last["tries"] if last and last["retry_at"] and last["last_run"] == at else 0
+            again = now() + RETRY_S if tries < RETRIES else None
+            state.record_sync(key_of(sub, user), at, None, f"failed: {e}", retry_at=again, tries=tries + 1)
