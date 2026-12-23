@@ -305,6 +305,13 @@ class Memory:
         rows = self.state.all("SELECT * FROM added WHERE user = ? AND source_key = ? ORDER BY at, song_id", (user, key))
         return [(r["server_song_id"], r["song_id"]) for r in rows]
 
+    def added_songs(self, user, key):
+        return self.state.all(
+            "SELECT a.*, s.artist, s.title FROM added a JOIN songs s ON s.id = a.song_id "
+            "WHERE a.user = ? AND a.source_key = ? ORDER BY a.at, a.song_id",
+            (user, key),
+        )
+
     def drop_added(self, user, key):
         with self.state.write() as c:
             c.execute("DELETE FROM added WHERE user = ? AND source_key = ?", (user, key))
@@ -408,6 +415,15 @@ class Memory:
             (user, user, key, key, count),
         )
 
+    def runs_before(self, user=None, before=None):
+        """All of them, newest first (before: a run's number)."""
+        return self.state.all(
+            "SELECT r.*, count(s.song_id) AS songs, coalesce(sum(s.status = 'offered'), 0) AS offered "
+            "FROM runs r LEFT JOIN run_songs s ON s.run_id = r.id "
+            "WHERE (? IS NULL OR r.user = ?) AND (? IS NULL OR r.id < ?) GROUP BY r.id ORDER BY r.id DESC",
+            (user, user, before, before),
+        )
+
     def run(self, run_id):
         """A run with its songs, and what was done with each in this playlist since it was offered."""
         found = self.state.all("SELECT * FROM runs WHERE id = ?", (run_id,))
@@ -438,6 +454,7 @@ class Memory:
             for table in ["runs", *tables, *(["playlists"] if everything else [])]:
                 c.execute(f"DELETE FROM {table} WHERE user = ?", (user,))
             if everything:
+                c.execute("DELETE FROM api_keys WHERE user = ?", (user,))
                 c.execute("DELETE FROM syncs WHERE substr(key, 1, ?) = ?", (len(user) + 1, f"{user}|"))
             else:
                 c.execute("UPDATE syncs SET plan_id = NULL WHERE substr(key, 1, ?) = ?", (len(user) + 1, f"{user}|"))

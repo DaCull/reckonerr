@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from . import memory
+from . import keys, memory
 
 log = logging.getLogger("reckonerr")
 
@@ -46,6 +46,7 @@ CREATE INDEX IF NOT EXISTS downloads_user ON downloads (user, at);
 """,
     3: memory.LAYOUT_3,
     4: memory.LAYOUT_4,
+    5: keys.LAYOUT_5,
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400

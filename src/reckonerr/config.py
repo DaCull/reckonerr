@@ -89,6 +89,14 @@ class Playlists:
 
 
 @dataclass
+class Server:
+    """reckonerr's own API. It only listens once there's a key (`reckonerr keys`)."""
+
+    host: str = "0.0.0.0"
+    port: int = 7980  # 0: never listen
+
+
+@dataclass
 class State:
     database: str = "/config/reckonerr.db"
     keep_plans: int = 10  # plans kept per user and source (the newest applied one always stays)
@@ -148,6 +156,7 @@ class Config:
     review: Review = field(default_factory=Review)
     limits: Limits = field(default_factory=Limits)
     playlists: Playlists = field(default_factory=Playlists)
+    server: Server = field(default_factory=Server)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -276,6 +285,8 @@ def problems(cfg):
     out = []
     if not isinstance(cfg.state.keep_plans, int) or isinstance(cfg.state.keep_plans, bool) or cfg.state.keep_plans < 1:
         out.append("state.keep_plans: a whole number, 1 or more")
+    if not 0 <= cfg.server.port <= 65535:
+        out.append("server.port: 0 (never listen) to 65535")
     if not cfg.trawlerr.api_key:
         out.append("trawlerr.api_key (trawlerr's own API key)")
     if not cfg.users:

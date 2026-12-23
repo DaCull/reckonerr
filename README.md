@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.10, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.11, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -188,6 +188,34 @@ more than half of a playlist gone at once (over five songs).
 
 "Played" means the play count went up while the song was in the playlist; it may have been
 played from somewhere else. Skips can't be seen this way.
+
+## API
+
+For a web page, a player or another program. It listens on port 7980 once there's a key,
+and not before. It's meant for our own programs so far, and may still change.
+
+```sh
+reckonerr keys --add player --user me    # sees and starts only what's theirs
+reckonerr keys --add dashboard --admin   # everyone's; ?user= picks one
+reckonerr keys                           # the keys, and when each was last used
+reckonerr keys --revoke player
+```
+
+Send the key as `X-Api-Key`. Paths are under `/api/v1`, answers are JSON, times are
+seconds since 1970, and an error is `{"error": "..."}`.
+
+| Request | Answer |
+| --- | --- |
+| `GET /health` | whether it's running, and its version (needs no key) |
+| `GET /me` | whose key this is |
+| `GET /playlists`, `GET /playlists/<id>` | the playlists; one with its songs, why each is there, what's left out, added and removed |
+| `GET /runs`, `GET /runs/<id>` | past runs, newest first (`?playlist=`, `?count=` up to 100, `?before=<id>`); one song by song |
+| `GET /subscriptions` | schedules, the last result, the next run |
+| `POST /subscriptions/<id>/sync` | starts a run, within the download limit, and doesn't wait for it |
+| `GET /limits` | automatic downloads used, and the limit |
+
+It speaks plain HTTP: keep it on a private network, or behind a proxy that adds TLS.
+`[server] port = 0` turns it off for good.
 
 ## How it's built
 

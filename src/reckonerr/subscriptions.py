@@ -19,6 +19,9 @@ RETRY_S, RETRIES = 3600, 5  # a failed run is tried again hourly, this many time
 UNSURE = ("likely", "doubtful", "name only")
 
 
+running = set()  # the keys (key_of) of the syncs this process is at
+
+
 class Running(RuntimeError):
     """This subscription is being synced by another run right now."""
 
@@ -39,15 +42,19 @@ label = importer.label
 
 def sync(cfg, trawlerr, state, server_for, sub, *, now=time.time, progress=lambda st: None, slot=None, limited=True):
     """One run of one subscription; returns (plan, result). limited=False: without the
-    download limit. Running if another run (the
-    schedule, or one started by hand) is at it."""
+    download limit. Raises Running if another run (the schedule's, or one started by
+    hand) is at it."""
     user = cfg.user(sub.user or None)
     with state.only_one("sync " + key_of(sub, user)) as mine:
         if not mine:
             raise Running(f"{sub.label} is being synced for {user.name} already")
-        return _sync(
-            cfg, trawlerr, state, server_for, sub, user=user, now=now, progress=progress, slot=slot, limited=limited
-        )
+        running.add(key_of(sub, user))
+        try:
+            return _sync(
+                cfg, trawlerr, state, server_for, sub, user=user, now=now, progress=progress, slot=slot, limited=limited
+            )
+        finally:
+            running.discard(key_of(sub, user))
 
 
 def _sync(cfg, trawlerr, state, server_for, sub, *, user, now, progress, slot, limited):
@@ -94,6 +101,17 @@ def _sync(cfg, trawlerr, state, server_for, sub, *, user, now, progress, slot, l
         again = allowance.room_at()  # the rest, without waiting for next week's turn
     state.record_sync(key_of(sub, user), slot if slot is not None else t, plan_id, summary, retry_at=again)
     return p, result
+
+
+def note_failure(state, sub, user, error, now):
+    """A run started by hand failed: say so, and leave the schedule as it was."""
+    key = key_of(sub, user)
+    last = state.last_sync(key)
+    if last:
+        kept = {"retry_at": last["retry_at"], "tries": last["tries"]}
+        state.record_sync(key, last["last_run"], None, f"failed: {error}", **kept)
+    else:
+        state.record_sync(key, now, None, f"failed: {error}")
 
 
 def next_run(sub, last_run):

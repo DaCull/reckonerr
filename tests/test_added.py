@@ -148,7 +148,9 @@ def test_additions_noted_by_the_version_before_are_kept(world, tmp_path):
     world.nav.lists["a"].append("nd-mine")
     world.look(DAY)
     c = world.state.conn
-    c.executescript("DROP TABLE added; ALTER TABLE playlists DROP COLUMN keep_added; PRAGMA user_version = 3;")
+    c.executescript(
+        "DROP TABLE api_keys; DROP TABLE added; ALTER TABLE playlists DROP COLUMN keep_added; PRAGMA user_version = 3;"
+    )
     world.state = State(str(tmp_path / "s.db"))
     world.state.keep_added("me", "a", True)
     world.tick(DAY)

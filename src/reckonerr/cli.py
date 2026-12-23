@@ -1,5 +1,5 @@
 """Command line: reckonerr import plan|apply|run|review|show, sync,
-subscriptions, limits, playlists, keep-added,
+subscriptions, limits, playlists, keep-added, keys,
 history, removed, restore, forget, check-config, serve."""
 
 import argparse
@@ -14,10 +14,11 @@ import sys
 import threading
 import time
 
-from . import __version__, config, fetching, importer, servers, subscriptions, tools
+from . import __version__, api, config, fetching, importer, servers, subscriptions, tools
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
+from .keys import Keys
 from .limits import DAY_S
 from .state import State
 from .util import HttpError
@@ -269,6 +270,10 @@ def cmd_serve(ctx, args):
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     log = logging.getLogger("reckonerr")
     log.info("reckonerr %s: %d subscription(s)", __version__, len(ctx.cfg.subscriptions))
+    if ctx.cfg.server.port:
+        answers = api.Api(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server)
+        where = (ctx.cfg.server.host, ctx.cfg.server.port)
+        threading.Thread(target=api.run, args=(answers, *where, stop), name="api starter", daemon=True).start()
     with contextlib.suppress(KeyboardInterrupt):
         while not stop.is_set():
             if ctx.cfg.subscriptions:
@@ -413,6 +418,32 @@ def cmd_restore(ctx, args):
     print("it may come back: at the playlist's next run, if its source still lists it")
 
 
+def cmd_keys(ctx, args):
+    """The API's keys: one per program that uses it."""
+    keys = Keys(ctx.state)
+    if args.add:
+        if bool(args.user) == args.admin:
+            sys.exit("say whose key it is: --user NAME, or --admin for one that acts for everyone")
+        if args.user:
+            ctx.cfg.user(args.user)  # or a ValueError: no such user
+        key = keys.create(args.add, args.user)
+        print(f"key {args.add!r} for {args.user or 'everyone (admin)'}. It's shown only this once:\n\n{key}\n")
+        if not ctx.cfg.server.port:
+            print("the API is turned off ([server] port = 0)")
+        return
+    if args.revoke:
+        if not keys.revoke(args.revoke):
+            sys.exit(f"no key called {args.revoke!r}")
+        print(f"revoked: {args.revoke}")
+        return
+    rows = keys.list()
+    for k in rows:
+        used = f"last used {_when(k['last_used'])}" if k["last_used"] else "never used"
+        print(f"{k['name']}: {k['user'] or 'admin'}, made {_when(k['created'])}, {used}")
+    if not rows:
+        print("no keys, so the API doesn't listen. Make one: reckonerr keys --add NAME --user USER")
+
+
 def cmd_forget(ctx, args):
     """Delete what reckonerr remembers about one listener."""
     configured = args.user in {u.name for u in ctx.cfg.users}
@@ -495,6 +526,12 @@ def main(argv=None):
     p = sub.add_parser("restore", help="let a removed song come back")
     p.add_argument("number", type=int, help="its number in `reckonerr removed`")
     p.set_defaults(fn=cmd_restore)
+    p = sub.add_parser("keys", help="list, add or revoke keys for reckonerr's API")
+    p.add_argument("--add", metavar="NAME", help="make a key; it's shown once")
+    p.add_argument("--user", help="with --add: the listener it belongs to")
+    p.add_argument("--admin", action="store_true", help="with --add: a key that acts for everyone")
+    p.add_argument("--revoke", metavar="NAME")
+    p.set_defaults(fn=cmd_keys)
     p = sub.add_parser("forget", help="delete what's remembered about one listener")
     p.add_argument("user")
     p.add_argument("--yes", action="store_true")

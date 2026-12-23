@@ -14,7 +14,11 @@ releases (0.x): there are no backported fixes.
 
 ## How reckonerr handles keys
 
-- reckonerr listens on no port: it's a client and a scheduler.
+- reckonerr's API listens on no port until a key is made for it (`reckonerr keys`).
+  A key belongs to one listener and only reaches their things, or is an admin key. Only
+  a fingerprint of each is stored. It can read, and start a subscription's run within the
+  download limit; it can't change settings, approve anything or delete. It speaks plain
+  HTTP, so keep it on a private network.
 - Give it trawlerr's **fetch key**, not the admin key: `reckonerr check-config`
   warns if it has the admin key. With the fetch key it can only read, ask for
   tracks and answer their reviews (rejecting a wrong download deletes that file,
