@@ -5,6 +5,7 @@ songs by a few things known about each; then songs are drawn, better ones more l
 Every balance is a knob in Settings. How well a song fits never depends on whether it's
 owned: that's a quota, applied when the songs are drawn."""
 
+import contextlib
 import dataclasses
 import math
 import random
@@ -13,8 +14,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import tools
-from .gather import NotFound, artist_key, credited, title_key
+from . import __version__, tools
+from .gather import NotFound, artist_key, credited, first_credited, title_key
 from .sources import Entry
 
 CACHE_S = 6 * 3600  # what the services said is kept this long, to turn knobs without asking again
@@ -85,13 +86,15 @@ class Song:
 class Artist:
     name: str
     places: dict = field(default_factory=dict)  # service -> place in its list
+    unordered: set = field(default_factory=set)  # the services that put their artists in no order
     hop: int = 1
     fit: float = 0.0
     far: float = 0.0  # 0: the starting artist, 1: the last on the list
 
 
 VERSIONS = {"live", "remix", "karaoke", "cover", "instrumental", "demo", "acoustic", "tribute", "slowed", "sped",
-            "nightcore", "8d", "acapella", "reprise", "rehearsal", "commentary", "skit"}  # fmt: skip
+            "nightcore", "8d", "acapella", "reprise", "rehearsal", "commentary", "skit", "rework", "recorded",
+            "rerecorded", "piano", "orchestral"}  # fmt: skip
 
 
 def version_of(title):
@@ -100,11 +103,19 @@ def version_of(title):
     return {w for text in aside for w in re.findall(r"\w+", text.casefold())} & VERSIONS
 
 
+SEASONAL = re.compile(
+    r"\b(?:christmas|xmas|x-mas|santa|jingle bells?|winter wonderland|silent night|let it snow|feliz navidad|"
+    r"sleigh ride|noel|rudolph|auld lang syne|hanukkah|navidad)\b",
+    re.I,
+)
+
+
 def pool(start, gathered):
     """({artist key: Artist}, {(artist key, title key): Song}) from what the services said.
     start: the starting song, an Entry; gathered: {service: its checked answer}."""
     home, artists, songs = artist_key(start.artist), {}, {}
     ours, wanted = credited(start.artist), version_of(start.title)
+    festive = bool(SEASONAL.search(f"{start.title} {start.album or ''}"))
     artists[home] = Artist(start.artist)
 
     def key_of(name):
@@ -119,13 +130,21 @@ def pool(start, gathered):
                 continue
             known = artists.setdefault(key, Artist(x["name"], hop=x["hop"]))
             known.hop = min(known.hop, x["hop"])
-            if service not in known.places:
+            if x.get("place") is not None:
+                known.unordered.add(service)
+                known.places.setdefault(service, x["place"])
+            elif service not in known.places:
                 known.places[service] = place
                 place += 1
     for service, a in gathered.items():
         for s in a["songs"]:
-            by, title = key_of(s["by"]), title_key(s["title"])
+            by, title, place = key_of(s["by"]), title_key(s["title"]), s["place"]
+            if by not in ({home} if credited(s["artist"]) & ours else credited(s["artist"])):
+                # among an artist's best known songs, but someone else's: they're a guest on it
+                by, place = key_of(first_credited(s["artist"])), None
             if by not in artists or not title or version_of(s["title"]) - wanted:
+                continue
+            if SEASONAL.search(f"{s['title']} {s['album'] or ''}") and not festive:
                 continue
             if title == title_key(start.title) and credited(s["artist"]) & ours:
                 continue  # the starting song itself
@@ -136,8 +155,8 @@ def pool(start, gathered):
             found.length = found.length or s["length"]
             if s["named"] is not None:
                 found.named[service] = min(s["named"], found.named.get(service, 10**6))
-            if s["place"] is not None:
-                known = 1 - s["place"] / max(1, s["of"])
+            if place is not None:
+                known = 1 - place / max(1, s["of"])
                 found.known = max(known, found.known or 0)
     return artists, songs
 
@@ -188,16 +207,21 @@ def score(song, artist, services, cfg):
     return song.score
 
 
+def luck(seed, key):
+    """0-1, always the same for a seed and a song: whatever else changes, a song's luck
+    doesn't, so that comparing two settings compares only those."""
+    return random.Random(f"{seed}|{key[0]}|{key[1]}").random()
+
+
 def draw(songs, home, cfg, seed):
     """The songs, best first with some luck, within the limits per artist and the quota of
     new ones. Returns (songs, note)."""
-    luck, spread = random.Random(seed), cfg.randomness / 100
-    scored = []
-    for key in sorted(songs):  # the order things arrived in mustn't change the draw
-        s, chance = songs[key], -math.log(-math.log(luck.random() or 1e-12))
+    spread, scored = cfg.randomness / 100, []
+    for key, s in songs.items():
         if s.score > 0:
-            scored.append((math.log(s.score) + spread * chance, s))
-    scored.sort(key=lambda x: -x[0])
+            chance = -math.log(-math.log(luck(seed, key) or 1e-12))
+            scored.append((math.log(s.score) + spread * chance, key, s))
+    scored = [(x, s) for x, _, s in sorted(scored, key=lambda x: (-x[0], x[1]))]
     want, count, taken = cfg.length - 1, {home: 1}, []
 
     def take(some, most):
@@ -264,9 +288,11 @@ def why(song, artist, home):
     if song.by == home:
         out.append("by the starting artist")
     elif artist.places:
-        out.append(
-            "artist related on " + ", ".join(f"{SAID[s]} ({_nth(p + 1)})" for s, p in sorted(artist.places.items()))
+        on = ", ".join(
+            SAID[s] if s in artist.unordered or artist.hop > 1 else f"{SAID[s]} ({_nth(p + 1)})"
+            for s, p in sorted(artist.places.items())
         )
+        out.append(f"related to a related artist on {on}" if artist.hop > 1 else f"artist related on {on}")
     if song.named:
         out.append(f"{' and '.join(SAID[s] for s in sorted(song.named))} would play it next")
     if song.known is not None:
@@ -295,14 +321,23 @@ def start_song(text, trawlerr, user):
     return start, found.get("server_song_id"), None
 
 
-def library(server, artists, songs, *, add):
+def known_there(server, start):
+    """An owned starting song's own entry, which may know its MusicBrainz ID (trawlerr
+    doesn't look that up for songs that are there already)."""
+    same = [e for e in server.songs_by(first_credited(start.artist)) if title_key(e["title"]) == title_key(start.title)]
+    same = [e for e in same if credited(e["artist"]) & credited(start.artist) and not version_of(e["title"])]
+    return max(same, key=lambda e: bool(e["mbid"]), default=None)
+
+
+def library(server, artists, songs, start, *, add):
     """Mark the songs that are in the library. add: the related artists' other songs there
     become candidates too."""
+    home, itself = artist_key(start.artist), title_key(start.title)
     for key, a in artists.items():
         for e in server.songs_by(a.name):
-            if key not in credited(e["artist"]) or version_of(e["title"]):
-                continue
             title = title_key(e["title"])
+            if key not in credited(e["artist"]) or version_of(e["title"]) or (key == home and title == itself):
+                continue
             found = songs.get((key, title))
             if found is None and add and title:
                 found = songs[key, title] = Song(e["artist"], key, e["title"], e.get("album"), e.get("length"))
@@ -332,16 +367,18 @@ class Radio:
     def gather(self, start, services, depth, *, fresh=False):
         """({service: answer}, [notes]). Asks the services side by side, or uses what they
         said in the last few hours."""
-        seed = f"{artist_key(start.artist)}|{title_key(start.title)}"
-        kept = {} if fresh else self.state.gathered(seed, depth, self.now() - CACHE_S)
+        seed = f"{__version__}|{artist_key(start.artist)}|{title_key(start.title)}"  # an update asks anew
+        since = self.now() - CACHE_S
+        kept = {d: {} if fresh else self.state.gathered(seed, d, since) for d in {1, depth}}
         answers, notes = {}, []
 
         def one(name):
-            if name in kept:
-                return kept[name]
-            got = tools.gather(self.cfg, self.user, name, start, depth)
+            far = depth if tools.GATHERERS[name].deeper else 1
+            if name in kept[far]:
+                return kept[far][name]
+            got = tools.gather(self.cfg, self.user, name, start, far)
             if not got["notes"]:  # an answer with holes in it is asked for again
-                self.state.keep_gathered(seed, name, depth, got, self.now())
+                self.state.keep_gathered(seed, name, far, got, self.now())
             return got
 
         with ThreadPoolExecutor(max(1, len(services))) as workers:
@@ -357,6 +394,10 @@ class Radio:
 
     def prepare(self, text, settings, *, fresh=False):
         start, start_id, note = start_song(text, self.trawlerr, self.user)
+        if not start.mbid or not start_id:
+            with contextlib.suppress(Exception):  # it only helps; the library is read again below
+                there = known_there(self.server, start) or {}
+                start.mbid, start_id = start.mbid or there.get("mbid"), start_id or there.get("server_song_id")
         services = [s for s in tools.GATHERERS if getattr(settings, f"weight_{s}")]
         if not services:
             raise ValueError("every service is turned off (weight_deezer and the others are 0)")
@@ -366,7 +407,7 @@ class Radio:
             raise ValueError("no service has anything for this song: " + "; ".join(notes))
         artists, songs = pool(start, answers)
         try:
-            library(self.server, artists, songs, add=settings.new is not None)
+            library(self.server, artists, songs, start, add=settings.new is not None)
         except Exception as e:  # noqa: BLE001
             if settings.new is not None:
                 raise

@@ -209,6 +209,8 @@ luck, so that only what you change is different; `--compare` does that for you. 
 services' answers are kept for six hours, so trying settings is quick (`--fresh` asks
 again), and then deleted.
 
+Live and other versions, and Christmas songs, are left out unless the starting song is one.
+
 How well a song fits never depends on whether you own it. `--new` is a quota on top:
 `ignore` (the default) doesn't look at the library at all, `local` is only songs you own,
 `new` only songs you don't, `mixed` half and half, and a number is the share of new ones.

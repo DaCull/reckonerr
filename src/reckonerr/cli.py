@@ -504,7 +504,9 @@ def cmd_radio(ctx, args):
         if args.artists:
             print(f"\nartists{', ' + label if label else ''}, closest first:")
             for a in sorted(p.artists.values(), key=lambda a: a.far)[: args.artists]:
-                places = ", ".join(f"{radio.SAID[s]} {n + 1}" for s, n in sorted(a.places.items()))
+                places = ", ".join(
+                    radio.SAID[s] + ("" if s in a.unordered else f" {n + 1}") for s, n in sorted(a.places.items())
+                )
                 print(f"  {a.fit:.2f}  {a.name}  ({places or 'the start'}{'; further on' if a.hop > 1 else ''})")
         print(f"\n{label + ': ' if label else ''}radio for {p.start.artist} - {p.start.title}  (* you own it)")
         start = "*" if p.start_id else " "

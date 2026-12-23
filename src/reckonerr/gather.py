@@ -2,13 +2,17 @@
 data and returns plain data (tools.py has the rules):
 
     {"interface": 1, "matched": "what it took the song to be", or None,
-     "artists": [{"name": ..., "hop": 1}],     closest first; hop 2: related to a related one
+     "artists": [{"name": ..., "hop": 1, "place": None}],
+                closest first; hop 2: related to a related one; place: where to count it, for
+                a service that doesn't put them in order (all its artists of one kind share it)
      "songs": [{"artist": the credit, "by": its first artist, "title", "album", "length",
                 "ids": {...},
                 "named": its place in what the service plays after the starting song, or None,
                 "place": its place among that artist's best known songs, or None, "of": how many}],
      "notes": ["what went wrong or was left out"]}"""
 
+import itertools
+import json
 import re
 import threading
 import time
@@ -36,7 +40,17 @@ def ask(url, params=None, **kw):
         at = max(time.monotonic(), _last.get(host, 0) + PAUSE_S.get(host, 0.25))
         _last[host] = at
     time.sleep(max(0, at - time.monotonic()))
-    return http_json(kw.pop("method", "GET"), url, params=params, timeout=30, **kw)
+    method = kw.pop("method", "GET")
+    # MusicBrainz turns askers away by address, and other programs here may share ours
+    kw["retries"] = 5 if host == "musicbrainz.org" else 2
+    for left in (2, 1, 0):
+        try:
+            return http_json(method, url, params=params, timeout=30, **kw)
+        except json.JSONDecodeError:  # ListenBrainz now and then sends an empty page
+            if not left:
+                raise ValueError(f"{host} sent something that isn't JSON") from None
+            time.sleep(3)
+    return None
 
 
 # -- names, as different services write them ---------------------------------------------
@@ -58,6 +72,16 @@ EXTRA = re.compile(
     r"|\s+\b(?:feat|ft)\b\.?\s.*$",
     re.I,
 )
+
+
+def first_credited(credit):
+    """The first artist of a credit, as written."""
+    return re.split(r"\s*(?:&|,|;|/|•|\bfeat\b\.?|\bft\b\.?)\s*", credit or "", flags=re.I)[0] or credit
+
+
+def interleave(lists):
+    """One from each list in turn: [a, b], [x, y] -> a, x, b, y."""
+    return [x for turn in itertools.zip_longest(*lists) for x in turn if x is not None]
 
 
 def title_key(title):
@@ -128,16 +152,24 @@ def deezer(request):
         )
         if start:
             break
-    who = start["artist"] if start else None
+    who, others = start["artist"] if start else None, []
+    if start:  # a song by two artists is related to both's
+        full = Several("details").get(ask, f"{DEEZER}/track/{start['id']}") or {}
+        others = [a for a in full.get("contributors") or [] if a.get("id") and a["id"] != who["id"]]
+        others = [a for a in others if artist_key(a.get("name")) in credited(artist)][:2]
     if not who:
         found = _deezer("search/artist", q=artist, limit=10)
         who = next((a for a in found if artist_key(a["name"]) == artist_key(artist)), None)
         if not who:
             raise NotFound
     matched = f"{who['name']} - {start['title']}" if start else f"{who['name']} (the artist only)"
-    related = _deezer(f"artist/{who['id']}/related", limit=RELATED)
+    second = Several("lists of related artists")
+    lists = [_deezer(f"artist/{who['id']}/related", limit=RELATED)]
+    lists += [second.get(_deezer, f"artist/{a['id']}/related", limit=RELATED) or [] for a in others]
+    starters = {a["id"] for a in (who, *others)}
+    related = list({a["id"]: a for a in interleave(lists) if a["id"] not in starters}.values())
     artists = [{"name": a["name"], "hop": 1} for a in related]
-    everyone, second = [who, *related], Several("lists of related artists")
+    everyone = [who, *others, *related]
     if request["depth"] > 1:
         seen = {a["id"] for a in everyone}
         for near in related[:SECOND]:
@@ -191,10 +223,12 @@ def youtube(request):
         songs.append(song(credit(t), t["title"], by=lead, album=(t.get("album") or {}).get("name"),
                           length=_seconds(t.get("length")), named=i))  # fmt: skip
     extra = Several("lists of related artists")
-    page = next((a["id"] for a in hit.get("artists") or [] if a.get("id")), None)
-    found = (extra.get(yt.get_artist, page) if page else None) or {}
-    related = [r["title"] for r in (found.get("related") or {}).get("results") or [] if r.get("title")]
-    known = (found.get("songs") or {}).get("results") or []
+    lists, known = [], []
+    for a in [a for a in hit.get("artists") or [] if a.get("id") and a.get("name")][:3]:
+        page = extra.get(yt.get_artist, a["id"]) or {}
+        lists.append([r["title"] for r in (page.get("related") or {}).get("results") or [] if r.get("title")])
+        known += (page.get("songs") or {}).get("results") or []
+    related = list(dict.fromkeys(interleave(lists)))
     songs += [
         song(
             credit(t) or artist, t["title"], by=artist, album=(t.get("album") or {}).get("name"), place=i, of=len(known)
@@ -233,33 +267,42 @@ def listenbrainz(request):
         body = {"recording_mbids": mbids, "inc": "artist"}
         return ask(f"{base}/metadata/recording/", method="POST", headers=headers, body=body) or {}
 
-    who, name = None, request["artist"]
+    who, name = [], request["artist"]
     if request.get("mbid"):
         by = ((about([request["mbid"]]).get(request["mbid"]) or {}).get("artist") or {}).get("artists") or []
-        if by:
-            who, name = by[0].get("artist_mbid"), by[0].get("name") or name
-    if not who:
-        quoted = request["artist"].replace('"', " ").replace("\\", " ")
+        who = [a["artist_mbid"] for a in by if a.get("artist_mbid")][:3]
+    for one in dict.fromkeys((name, first_credited(name))):
+        if who:
+            break
+        quoted = one.replace('"', " ").replace("\\", " ")
         found = ask(f"{MUSICBRAINZ}/artist", {"query": f'artist:"{quoted}"', "fmt": "json", "limit": 10}) or {}
-        same = [a for a in found.get("artists") or [] if artist_key(a.get("name")) == artist_key(request["artist"])]
-        if not same:
-            raise NotFound
-        who = same[0]["id"]
-    artists, rows, seen = [], [], {who}
-    modes = ("easy", "medium") if request["depth"] == 1 else ("easy", "medium", "hard")
-    for mode in modes:  # from its closest artists to further ones; within one, no order is promised
-        q = {"mode": mode, "max_similar_artists": 12, "max_recordings_per_artist": 8, "pop_begin": 0, "pop_end": 100}
-        data = ask(f"{base}/lb-radio/artist/{who}", q, headers=headers) or {}
-        for mbid, listed in data.items():
-            items = [r for r in listed if r.get("recording_mbid")] if isinstance(listed, list) else []
-            if not items or (mbid in seen and mbid != who) or (mbid == who and mode != "easy"):
-                continue
-            seen.add(mbid)
-            lead = name if mbid == who else items[0].get("similar_artist_name")
-            items.sort(key=lambda r: -(r.get("total_listen_count") or 0))
-            rows += [(lead, r["recording_mbid"], i, len(items)) for i, r in enumerate(items)]
-            if lead and mbid != who:
-                artists.append({"name": lead, "hop": 2 if mode == "hard" else 1})
+        who = [a["id"] for a in found.get("artists") or [] if artist_key(a.get("name")) == artist_key(one)][:1]
+    if not who:
+        raise NotFound
+    artists, rows, seen = [], [], set(who)
+    # its closest artists, then further ones. Within one kind it puts them in no order, so
+    # they share a place in the middle
+    for mode, place in (("easy", 4), ("medium", 12), ("hard", 20))[: 2 if request["depth"] == 1 else 3]:
+        for start in who:
+            q = {
+                "mode": mode,
+                "max_similar_artists": 12,
+                "max_recordings_per_artist": 8,
+                "pop_begin": 0,
+                "pop_end": 100,
+            }
+            data = ask(f"{base}/lb-radio/artist/{start}", q, headers=headers) or {}
+            for mbid, listed in data.items():
+                items = [r for r in listed if r.get("recording_mbid")] if isinstance(listed, list) else []
+                own = mbid == start and mode == "easy"
+                if not items or (mbid in seen and not own):
+                    continue
+                seen.add(mbid)
+                lead = items[0].get("similar_artist_name") or (first_credited(name) if own else None)
+                items.sort(key=lambda r: -(r.get("total_listen_count") or 0))
+                rows += [(lead, r["recording_mbid"], i, len(items)) for i, r in enumerate(items)]
+                if lead and not own:
+                    artists.append({"name": lead, "hop": 2 if mode == "hard" else 1, "place": place})
     if not artists:
         return answer(f"{name} (the artist)", [], [], ["it lists no similar artists"])
     known, several = {}, Several("groups of song titles")

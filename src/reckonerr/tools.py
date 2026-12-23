@@ -42,6 +42,7 @@ class Tool:
     handles: Callable  # (what the user gave) -> is it this tool's?
     make: Callable  # (request) -> its answer
     needs: tuple = field(default=())  # names from GRANTS
+    deeper: bool = False  # a gatherer that has more to say when asked for depth 2
     tier: int = 1  # the least hardware it's meant for (1: any home server)
 
 
@@ -83,10 +84,15 @@ def make_list(cfg, user, ref):
 
 # what the radio asks, by the name its settings and the cache use
 GATHERERS = {
-    "deezer": Tool("deezer", "1", lambda ref: False, gatherers.deezer),
+    "deezer": Tool("deezer", "1", lambda ref: False, gatherers.deezer, deeper=True),
     "youtube": Tool("youtube", "1", lambda ref: False, gatherers.youtube),
     "listenbrainz": Tool(
-        "listenbrainz", "1", lambda ref: False, gatherers.listenbrainz, ("listenbrainz_url", "listenbrainz_token")
+        "listenbrainz",
+        "1",
+        lambda ref: False,
+        gatherers.listenbrainz,
+        ("listenbrainz_url", "listenbrainz_token"),
+        deeper=True,
     ),
 }
 
@@ -140,9 +146,9 @@ def checked_gathering(tool, answer):
         "interface": INTERFACE,
         "matched": answer["matched"] if text(answer.get("matched")) else None,
         "artists": [
-            {"name": a["name"], "hop": 2 if a.get("hop") == 2 else 1}
+            {"name": a["name"], "hop": 2 if a.get("hop") == 2 else 1, "place": a.get("place")}
             for a in artists[:1000]
-            if isinstance(a, dict) and text(a.get("name"))
+            if isinstance(a, dict) and text(a.get("name")) and place(a.get("place"))
         ],
         "songs": out,
         "notes": [n for n in notes[:20] if text(n)],
