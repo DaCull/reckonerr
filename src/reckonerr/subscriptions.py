@@ -11,6 +11,7 @@ import time
 from . import importer, sources
 from .availability import ready
 from .delivery import NavidromePlaylist
+from .limits import Allowance
 
 log = logging.getLogger("reckonerr")
 MISS_RETRY_S = 86400
@@ -36,17 +37,20 @@ def policy_for(cfg, sub):
 label = importer.label
 
 
-def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None, slot=None):
-    """One run of one subscription; returns (plan, result). Running if another run (the
+def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None, slot=None, limited=True):
+    """One run of one subscription; returns (plan, result). limited=False: without the
+    download limit. Running if another run (the
     schedule, or one started by hand) is at it."""
     user = cfg.user(sub.user or None)
     with state.only_one("sync " + key_of(sub, user)) as mine:
         if not mine:
             raise Running(f"{sub.label} is being synced for {user.name} already")
-        return _sync(cfg, trawlerr, state, navidrome_for, sub, user=user, now=now, progress=progress, slot=slot)
+        return _sync(
+            cfg, trawlerr, state, navidrome_for, sub, user=user, now=now, progress=progress, slot=slot, limited=limited
+        )
 
 
-def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot):
+def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot, limited):
     src = sources.load(sub.source, cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
     name = sub.name or src.title
     rows = importer.plan(src, trawlerr, user=user.name)
@@ -55,6 +59,10 @@ def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot
     t = now()
     skip = {r["n"] for r in rows if not ready(r) and state.recent_miss(user.name, src.key, label(r), t, MISS_RETRY_S)}
     delivery = NavidromePlaylist(navidrome_for(user), state, user)
+    per_run, per_day = cfg.downloads_for(sub)
+    allowance = (
+        Allowance(state, user.name, src.key, plan_id, per_run=per_run, per_day=per_day, now=now) if limited else None
+    )
     result = importer.apply(
         p,
         trawlerr,
@@ -64,12 +72,13 @@ def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot
         skip=skip,
         progress=progress,
         settings={**cfg.review_for(sub), "user": user.name},
+        allowance=allowance,
     )
     missing = {m["n"] for m in result["missing"]}
     for r in rows:
         if r["n"] in missing:
             state.note_miss(user.name, src.key, label(r), t)
-        elif r["n"] not in skip:
+        elif r["n"] not in skip and r["n"] not in result["over_limit"]:
             state.clear_miss(user.name, src.key, label(r))
     summary = (
         f"{result['tracks_in_playlist']}/{len(rows)} in playlist, {len(result['fetched'])} fetched, "
@@ -77,7 +86,11 @@ def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot
         f"{len(result['missing'])} missing, "
         f"{len(skip)} retried later"
     )
-    state.record_sync(key_of(sub, user), slot if slot is not None else t, plan_id, summary)
+    again = None
+    if result["over_limit"]:
+        summary += f", {len(result['over_limit'])} over the download limit"
+        again = allowance.room_at()  # the rest, without waiting for next week's turn
+    state.record_sync(key_of(sub, user), slot if slot is not None else t, plan_id, summary, retry_at=again)
     return p, result
 
 
@@ -117,7 +130,7 @@ def due(cfg, state, now):
         if last_run is None or is_due:
             yield sub, this_slot
         elif last["retry_at"] and now >= last["retry_at"]:
-            yield sub, last_run  # the run that failed, again: the schedule stays as it was
+            yield sub, last_run  # a failed run again, or songs over the limit: the schedule stays as it was
 
 
 def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):

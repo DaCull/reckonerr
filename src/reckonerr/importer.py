@@ -12,11 +12,13 @@ def plan(source, trawlerr, progress=lambda i, n, row: None, user=None):
     return availability.resolve(source.entries, trawlerr, progress, user)
 
 
-def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
+def publish(p, delivery, trawlerr, mapping, skipped_by_policy=(), *, over_limit=()):
     """Read back what each row became and make the playlist match."""
     rows = p["rows"]
     current = fetching.tracks(mapping, trawlerr) if mapping else {}
-    ids, fetched, missing, waiting, uploading, blocked = fetching.outcome(rows, current, skipped_by_policy)
+    ids, fetched, missing, waiting, uploading, blocked = fetching.outcome(
+        rows, current, {*skipped_by_policy, *over_limit}
+    )
     result = {
         "tracks": mapping,  # row number -> [trawlerr request, track index]
         "tracks_in_playlist": len(ids),
@@ -27,12 +29,14 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=()):
         "blocked": blocked,  # left out: blocked for this user
         "skipped": [r["n"] for r in rows if r["skip"]],
         "held_back": list(skipped_by_policy),
+        "over_limit": list(over_limit),  # not asked for: the download limit was reached
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
     }
     # every song is there, but trawlerr couldn't get Navidrome's IDs for them: that's a
     # hiccup, not an empty playlist
     unfound = any(t["state"] in ("in_library", "fetched") and not t.get("navidrome_id") for t in current.values())
-    if ids or (delivery.known(p["source_key"]) and not unfound):  # an existing playlist follows, even to empty
+    # likewise if songs only wait for the download limit: last week's list stays until then
+    if ids or (delivery.known(p["source_key"]) and not unfound and not over_limit):  # it follows, even to empty
         note = f"Imported by reckonerr from {p['source_ref']}: {len(ids)} of {len(rows)} tracks."
         if not ids:
             note += " None of them are playable right now."
@@ -81,14 +85,28 @@ def occurrences(rows):
     return out
 
 
-def apply(p, trawlerr, delivery, state, *, policy=fetching.FETCH_ALL, skip=(), progress=lambda st: None, settings=None):
+def apply(
+    p,
+    trawlerr,
+    delivery,
+    state,
+    *,
+    policy=fetching.FETCH_ALL,
+    skip=(),
+    progress=lambda st: None,
+    settings=None,
+    allowance=None,
+):
     """Fetch what the plan needs (unsure tracks per policy), then update the playlist.
-    Tracks still waiting in the previous run's review are carried over, not asked again."""
+    Tracks still waiting in the previous run's review are carried over, not asked again.
+    allowance: the download limit of an automatic run (None: no limit)."""
     carry = carried(state, trawlerr, p)
     for r in p["rows"]:
         r["skip"] = r["n"] in set(skip) and r["n"] not in carry
-    mapping, held = fetching.fetch(p["rows"], trawlerr, policy, progress, settings=settings, carry=carry)
-    result = publish(p, delivery, trawlerr, mapping, held)
+    mapping, held, over = fetching.fetch(
+        p["rows"], trawlerr, policy, progress, settings=settings, carry=carry, allowance=allowance
+    )
+    result = publish(p, delivery, trawlerr, mapping, held, over_limit=over)
     own = [job for n, (job, _) in mapping.items() if int(n) not in carry]
     result["trawlerr_request"] = own[0] if own else None  # this run's own request, not a carried one
     result["carried"] = sorted(carry)
@@ -100,7 +118,8 @@ def refresh(p, trawlerr, delivery, state):
     """Read back what the plan's tracks became since (a download that arrived, a
     review answered elsewhere) and update the playlist."""
     result = p.get("result") or {}
-    result = {**result, **publish(p, delivery, trawlerr, result.get("tracks") or {}, result.get("held_back") or [])}
+    held, over = result.get("held_back") or [], result.get("over_limit") or []
+    result = {**result, **publish(p, delivery, trawlerr, result.get("tracks") or {}, held, over_limit=over)}
     state.mark_applied(p["id"], result, p["rows"])
     return result
 
@@ -123,7 +142,8 @@ def review(p, trawlerr, delivery, state, ask, *, progress=lambda st: None):
             decided.add(job)
     for job in decided:
         trawlerr.wait(job, progress)
-    result = {**result, **publish(p, delivery, trawlerr, mapping, result.get("held_back") or [])}
+    held, over = result.get("held_back") or [], result.get("over_limit") or []
+    result = {**result, **publish(p, delivery, trawlerr, mapping, held, over_limit=over)}
     state.mark_applied(p["id"], result, p["rows"])
     return result
 
@@ -170,6 +190,8 @@ def result_report(p, result):
         parts.append(f"{len(result['skipped'])} skipped")
     if result.get("held_back"):
         parts.append(f"{len(result['held_back'])} held back by policy")
+    if result.get("over_limit"):
+        parts.append(f"{len(result['over_limit'])} over the download limit, for a later run")
     lines = [", ".join(parts)]
     rows = {r["n"]: r for r in p["rows"]}
     if result.get("waiting"):

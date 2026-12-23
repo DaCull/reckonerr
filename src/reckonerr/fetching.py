@@ -31,9 +31,10 @@ def action_for(row, policy):
     return policy.get(row["confidence"], "review")
 
 
-def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None):
+def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None, allowance=None):
     """One trawlerr request for every row that needs fetching or review. Returns the
-    mapping row number -> [request id, track index], and rows the policy skipped.
+    mapping row number -> [request id, track index], rows the policy skipped, and rows
+    over the download limit (allowance; None: no limit).
     carry: rows still waiting in an earlier run's review ({row: [request, index]}),
     which aren't asked for again."""
     carry = carry or {}
@@ -47,12 +48,31 @@ def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, ca
         elif act in ("fetch", "review"):
             send.append((r, act == "review"))
     mapping = {str(n): list(v) for n, v in carry.items()}
+    over = []
+    if allowance:
+        # songs that are there but have no Navidrome ID yet cost no download
+        fits = allowance.take([r for r, _ in send if r["status"] == "fetch"])
+        over = [r for r, _ in send if r["status"] == "fetch" and r["n"] not in fits]
+        if any(r.get("unchecked") for r in over):
+            # they may be in the library: leaving them out would take them off the playlist
+            allowance.give_back()
+            raise RuntimeError("some songs couldn't be checked with trawlerr, and the download limit is reached")
+        over = [r["n"] for r in over]
+        send = [(r, review) for r, review in send if r["n"] not in over]
     if not send:
-        return mapping, skipped
-    job_id = trawlerr.request([track_request(r, review) for r, review in send], settings=settings)
-    trawlerr.wait(job_id, progress)
+        return mapping, skipped, over
+    try:
+        job_id = trawlerr.request([track_request(r, review) for r, review in send], settings=settings)
+    except Exception as e:
+        if allowance:
+            allowance.not_sent(e)
+        raise
+    final = trawlerr.wait(job_id, progress)
+    if allowance:
+        states = [t["state"] for t in final["tracks"]]
+        allowance.settle({r["n"]: states[i] for i, (r, _) in enumerate(send) if i < len(states)})
     mapping.update({str(r["n"]): [job_id, i] for i, (r, _) in enumerate(send)})
-    return mapping, skipped
+    return mapping, skipped, over
 
 
 def tracks(mapping, trawlerr):
@@ -70,12 +90,12 @@ def tracks(mapping, trawlerr):
     return out
 
 
-def outcome(rows, current, skipped_by_policy=()):
+def outcome(rows, current, left_out=()):
     """Song IDs in source order, plus what was fetched, is missing, waits for your
     review, waits in an uploader's queue, or is blocked for the user."""
     ids, fetched, missing, waiting, uploading, blocked = [], [], [], [], [], []
     for r in rows:
-        if r["skip"] or r["n"] in skipped_by_policy:
+        if r["skip"] or r["n"] in left_out:
             continue
         t = current.get(r["n"])
         if r["status"] == "blocked" or (t and t["state"] == "blocked"):

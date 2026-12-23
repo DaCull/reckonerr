@@ -67,6 +67,18 @@ class Review:
     subscription_queue_hours: float = 48
 
 
+UNLIMITED = "unlimited"
+
+
+@dataclass
+class Limits:
+    """How many songs automatic runs (subscriptions) may ask trawlerr for: a whole number,
+    0 for none, or "unlimited". Imports you start yourself aren't limited."""
+
+    downloads_per_run: int | str = 50
+    downloads_per_day: int | str = 100  # per user, over all their subscriptions, in any 24 hours
+
+
 @dataclass
 class State:
     database: str = "/config/reckonerr.db"
@@ -82,6 +94,8 @@ class User:
     review_hours: float = 0  # their subscriptions' reviews (default: [review])
     on_timeout: str = ""
     queue_hours: float = 0  # their subscriptions' wait in an uploader's queue (default: [review])
+    downloads_per_run: int | str | None = None  # default: [limits]
+    downloads_per_day: int | str | None = None
 
 
 @dataclass
@@ -97,6 +111,7 @@ class Subscription:
     review_hours: float = 0  # how long a review waits (default: the user's, then [review])
     on_timeout: str = ""  # expire, accept or skip (likewise)
     queue_hours: float = 0  # how long the last file may wait in its uploader's queue (likewise)
+    downloads_per_run: int | str | None = None  # default: the user's, then [limits]
 
     @property
     def interval_s(self):
@@ -121,6 +136,7 @@ class Config:
     state: State = field(default_factory=State)
     import_: Import = field(default_factory=Import)
     review: Review = field(default_factory=Review)
+    limits: Limits = field(default_factory=Limits)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -151,14 +167,36 @@ class Config:
             "queue_wait": max(0, round(queue * 3600)),
         }
 
+    def downloads_for(self, sub):
+        """(per run, per day) for a subscription: its own, then its user's, then [limits].
+        None: no limit."""
+        user = self.user(sub.user or None)
+        run = next(
+            v for v in (sub.downloads_per_run, user.downloads_per_run, self.limits.downloads_per_run) if v is not None
+        )
+        return _limit(run), self.downloads_per_day(user)
+
+    def downloads_per_day(self, user):
+        return _limit(self.limits.downloads_per_day if user.downloads_per_day is None else user.downloads_per_day)
+
+
+def _limit(value):
+    return None if value == UNLIMITED else max(0, value)
+
 
 def check_types(cls, values, where):
     """Each setting must be the kind of value its field is (ValueError naming it)."""
     kinds = {str: "a text", int: "a whole number", float: "a number"}
     for f in dataclasses.fields(cls):
-        if f.name not in values or f.type not in kinds:
+        if f.name not in values:
             continue
         v = values[f.name]
+        if f.name.startswith("downloads_per_"):
+            if v != UNLIMITED and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
+                raise ValueError(f'{where} {f.name} must be a whole number, 0 for none, or "{UNLIMITED}" (not {v!r})')
+            continue
+        if f.type not in kinds:
+            continue
         fits = isinstance(v, (int, float) if f.type is float else f.type) and not isinstance(v, bool)
         if not fits or (f.type is not str and not math.isfinite(v)):
             raise ValueError(f"{where} {f.name} must be {kinds[f.type]} (not {v!r})")
@@ -183,13 +221,15 @@ def load(path=None):
                     "review_hours",
                     "on_timeout",
                     "queue_hours",
+                    "downloads_per_run",
+                    "downloads_per_day",
                 }
                 if unknown or "name" not in u:
                     raise ValueError(f"[[users]] entries need a name; unknown keys: {sorted(unknown)}")
                 cfg.users.append(User(**u))
             continue
         if section == "subscriptions":
-            keys = {"source", "user", "name", "every", "at", "unsure", "review_hours", "on_timeout", "queue_hours"}
+            keys = {f.name for f in dataclasses.fields(Subscription)}
             for s in values:
                 check_types(Subscription, s, "[[subscriptions]]")
                 if "source" not in s or set(s) - keys:

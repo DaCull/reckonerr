@@ -59,6 +59,7 @@ def resolve(entries, trawlerr, progress=lambda i, n, row: None, user=None):
                 "recording": None,
                 "navidrome_id": None,
                 "skip": False,
+                "unchecked": True,  # it may well be there already
                 "status": "fetch",
                 "confidence": "name only",
                 "why": f"couldn't check ({type(e).__name__}: {e}); trawlerr will search by name",

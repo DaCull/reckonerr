@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.7, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.8, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -122,6 +122,30 @@ day. `reckonerr subscriptions` shows each one's last run; `reckonerr sync [name]
 runs them now. The container's default command, `reckonerr serve`, runs them on
 schedule.
 
+### Download limit
+
+Runs nobody is watching may only ask trawlerr for so many songs: by default 50 per run,
+and 100 per user in any 24 hours over all their subscriptions.
+
+```toml
+[limits]
+downloads_per_run = 50       # a whole number, 0 for none, or "unlimited"
+downloads_per_day = 100
+```
+
+A user can have their own `downloads_per_run` and `downloads_per_day`, and a
+subscription its own `downloads_per_run`. The user's daily total still holds over all
+their subscriptions.
+
+Songs over the limit are left for a later run, which comes as soon as there's room (a day
+later if the run itself was full), without waiting for the subscription's next turn. The
+playlist is made from the rest meanwhile; if none of its songs can be played yet, it
+keeps what it had. Songs that turn out not to need a download, or can't be found, don't
+count.
+
+Imports you start yourself (`import apply`, `import run`) aren't limited or counted.
+`reckonerr sync` is, unless you add `--no-limit`. `reckonerr limits` shows what's used.
+
 ## How it's built
 
 Three layers, shared by every bot to come: **availability** (which recording a
@@ -151,6 +175,11 @@ standard library. Set the container's time zone (`TZ=America/Phoenix`, say, unde
 `environment:` in compose) so times in reckonerr's output, like "answer by 14:03",
 are local. reckonerr keeps the newest `[state] keep_plans` (10) plans for each user
 and source; the newest applied one always stays.
+
+When an update changes the layout of reckonerr's database, it first keeps a copy next to
+it (`reckonerr.db.before-layout-2`, say). Changes only add to the database, so the
+version before still opens it; a setting that version doesn't know has to come out of
+the config first.
 
 ## Development
 

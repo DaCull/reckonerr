@@ -29,6 +29,20 @@ CREATE TABLE IF NOT EXISTS playlists (
 );
 """
 
+# The database's layout, numbered (PRAGMA user_version). Steps only ever add, so the
+# version before can still open the file. 1 is reckonerr 0.7 and earlier.
+STEPS = {
+    2: """
+CREATE TABLE IF NOT EXISTS downloads (
+    id INTEGER PRIMARY KEY, user TEXT NOT NULL, tool TEXT NOT NULL, source_key TEXT NOT NULL,
+    plan_id TEXT, row INTEGER, at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS downloads_user ON downloads (user, at);
+""",
+}
+LAYOUT = max(STEPS)
+KEEP_DOWNLOADS_S = 30 * 86400
+
 
 class State:
     def __init__(self, path, keep_plans=10):
@@ -39,6 +53,30 @@ class State:
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         self.keep_plans, self.path = keep_plans, path
+        if self._layout() < LAYOUT:
+            with self.only_one("upgrade", wait=True):  # the service and a command may start together
+                if self._layout() < LAYOUT:
+                    self._keep_a_copy()
+                    self._upgrade()
+
+    def _layout(self):
+        return self.conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def _keep_a_copy(self):
+        """The database as it was, next to it, before its layout changes."""
+        if self.path == ":memory:" or not self.conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            return
+        copy = f"{self.path}.before-layout-{LAYOUT}"
+        if os.path.exists(copy):
+            return
+        partial = copy + ".partial"  # a copy cut short never passes for a whole one
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(partial)
+        with contextlib.closing(sqlite3.connect(partial)) as out:
+            self.conn.backup(out)
+        os.replace(partial, copy)
+
+    def _upgrade(self):
         with self.lock:
             self.conn.executescript(SCHEMA)
             if "tries" not in {r[1] for r in self.conn.execute("PRAGMA table_info(syncs)")}:  # < 0.7
@@ -53,6 +91,9 @@ class State:
             self.conn.execute("CREATE INDEX IF NOT EXISTS plans_request ON plans (trawlerr_request)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS plans_source ON plans (user, source_key, created)")
             self.conn.commit()
+            for number in sorted(STEPS):
+                if number > self._layout():
+                    self.conn.executescript(f"BEGIN;{STEPS[number]}PRAGMA user_version = {number};COMMIT;")
 
     @contextlib.contextmanager
     def only_one(self, what, wait=False):
@@ -176,6 +217,46 @@ class State:
             "INSERT OR REPLACE INTO syncs (key, last_run, plan_id, summary, retry_at, tries) VALUES (?, ?, ?, ?, ?, ?)",
             (key, when, plan_id, summary, retry_at, tries),
         )
+
+    # -- the download limit ----------------------------------------------------
+    def take_downloads(self, user, source_key, tool, plan_id, rows, *, per_run, per_day, now, window_s):
+        """Count these rows as asked for, in order, as far as the limits (None: no limit)
+        allow; {row: its id}. One step, also for other processes: two runs can't both
+        have the last places."""
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                used = self.conn.execute(
+                    "SELECT count(*) FROM downloads WHERE user = ? AND at > ?", (user, now - window_s)
+                ).fetchone()[0]
+                room = [len(rows)]
+                if per_run is not None:
+                    room.append(per_run)
+                if per_day is not None:
+                    room.append(per_day - used)
+                taken = {}
+                for n in rows[: max(0, min(room))]:
+                    cur = self.conn.execute(
+                        "INSERT INTO downloads (user, tool, source_key, plan_id, row, at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (user, tool, source_key, plan_id, n, now),
+                    )
+                    taken[n] = cur.lastrowid
+                self.conn.execute("DELETE FROM downloads WHERE at < ?", (now - KEEP_DOWNLOADS_S,))
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+        return taken
+
+    def give_back_downloads(self, ids):
+        with self.lock:
+            self.conn.executemany("DELETE FROM downloads WHERE id = ?", [(i,) for i in ids])
+            self.conn.commit()
+
+    def downloads_used(self, user, since):
+        """(how many songs were asked for since then, when the oldest of them was)."""
+        r = self._one("SELECT count(*) AS n, min(at) AS oldest FROM downloads WHERE user = ? AND at > ?", (user, since))
+        return r["n"], r["oldest"]
 
     def recent_miss(self, user, source_key, label, now, within_s):
         r = self._one(

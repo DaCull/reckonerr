@@ -1,4 +1,5 @@
-"""Command line: reckonerr import plan|apply|run|review|show, sync, subscriptions, playlists, check-config, serve."""
+"""Command line: reckonerr import plan|apply|run|review|show, sync,
+subscriptions, limits, playlists, check-config, serve."""
 
 import argparse
 import builtins
@@ -15,6 +16,7 @@ from . import __version__, config, fetching, importer, sources, subscriptions
 from .availability import mmss
 from .clients import Navidrome, Trawlerr
 from .delivery import NavidromePlaylist
+from .limits import DAY_S
 from .state import State
 from .util import HttpError
 
@@ -268,7 +270,13 @@ def cmd_sync(ctx, args):
         print(f"syncing {sub.label} for {user.name}", file=sys.stderr)
         try:
             p, result = subscriptions.sync(
-                ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, sub, progress=_progress_fetch()
+                ctx.cfg,
+                ctx.trawlerr,
+                ctx.state,
+                ctx.navidrome,
+                sub,
+                progress=_progress_fetch(),
+                limited=not args.no_limit,
             )
         except subscriptions.Running as e:
             print(f"skipped: {e}", file=sys.stderr)
@@ -285,7 +293,8 @@ def cmd_subscriptions(ctx, _args):
         last = ctx.state.last_sync(subscriptions.key_of(sub, user))
         if last:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["last_run"]))
-            nxt = last["retry_at"] or subscriptions.next_run(sub, last["last_run"])
+            nxt = subscriptions.next_run(sub, last["last_run"])
+            nxt = min(nxt, last["retry_at"] or nxt)
             at = f" at {sub.at}" if sub.at else ""
             print(
                 f"{sub.label} ({user.name}, {sub.every}{at}): last run {when}, "
@@ -294,6 +303,18 @@ def cmd_subscriptions(ctx, _args):
             print(f"    {last['summary']}" + (f"  (plan {last['plan_id']})" if last["plan_id"] else ""))
         else:
             print(f"{sub.label} ({user.name}, {sub.every}): not run yet")
+
+
+def cmd_limits(ctx, _args):
+    """What each user's automatic runs asked for in the last 24 hours, and what's left."""
+    now = time.time()
+    for u in ctx.cfg.users:
+        used, oldest = ctx.state.downloads_used(u.name, now - DAY_S)
+        limit = ctx.cfg.downloads_per_day(u)
+        line = f"{u.name}: {used} of {'unlimited' if limit is None else limit} automatic downloads in the last 24 hours"
+        if limit and used >= limit:
+            line += f"; more from {time.strftime('%Y-%m-%d %H:%M', time.localtime(oldest + DAY_S))}"
+        print(line)
 
 
 def main(argv=None):
@@ -344,7 +365,9 @@ def main(argv=None):
         p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("sync", help="run subscriptions now")
     p.add_argument("which", nargs="?", help="a subscription's name or source (default: all)")
+    p.add_argument("--no-limit", action="store_true", help="don't hold this run to the download limit")
     p.set_defaults(fn=cmd_sync)
+    sub.add_parser("limits", help="automatic downloads used and left").set_defaults(fn=cmd_limits)
     sub.add_parser("subscriptions", help="list subscriptions and their last runs").set_defaults(fn=cmd_subscriptions)
 
     args = ap.parse_args(argv)

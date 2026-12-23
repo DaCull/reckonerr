@@ -35,6 +35,13 @@ subscription_on_timeout = "skip"
 queue_hours = 48
 subscription_queue_hours = 48
 
+# How many songs automatic runs (subscriptions) may ask trawlerr for: a whole number, 0 for
+# none, or "unlimited". Songs over it wait for a later run. Imports you start yourself
+# aren't limited.
+[limits]
+downloads_per_run = 50
+downloads_per_day = 100              # per user, in any 24 hours, over all their subscriptions
+
 [state]
 database = "/config/reckonerr.db"
 keep_plans = 10                      # plans kept per user and source (the newest applied one always stays)
@@ -49,6 +56,8 @@ listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploratio
 # review_hours = 0           # their subscriptions' review window and timeout (default: [review])
 # on_timeout = ""
 # queue_hours = 0            # their subscriptions' wait in an uploader's queue (default: [review])
+# downloads_per_run = 50     # their own download limits (default: [limits])
+# downloads_per_day = 100
 
 # Playlists re-imported on a schedule by `reckonerr serve` (the container's default).
 # [[subscriptions]]
@@ -60,3 +69,4 @@ listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploratio
 # review_hours = 0          # how long its reviews wait (default: the user's, then [review])
 # on_timeout = ""           # expire, accept or skip (likewise)
 # queue_hours = 0           # how long the last file may wait in its uploader's queue (likewise)
+# downloads_per_run = 50    # its own limit (default: the user's, then [limits])
