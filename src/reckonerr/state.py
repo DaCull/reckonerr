@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS downloads (
 CREATE INDEX IF NOT EXISTS downloads_user ON downloads (user, at);
 """,
     3: memory.LAYOUT_3,
+    4: memory.LAYOUT_4,
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -256,9 +257,18 @@ class State:
             (user, source_key, playlist_id, name, time.time()),
         )
 
+    def keep_added(self, user, source_key, keep):
+        """A playlist's own choice: do songs the listener adds stay? None: the config's."""
+        keep = None if keep is None else int(keep)
+        self._exec("UPDATE playlists SET keep_added = ? WHERE user = ? AND source_key = ?", (keep, user, source_key))
+
     def playlists(self, user=None):
         with self.lock:
-            sql = "SELECT * FROM playlists" + (" WHERE user = ?" if user else "") + " ORDER BY updated DESC"
+            sql = (
+                "SELECT rowid AS number, * FROM playlists"
+                + (" WHERE user = ?" if user else "")
+                + " ORDER BY updated DESC"
+            )
             return [dict(r) for r in self.conn.execute(sql, (user,) if user else ())]
 
     # -- subscriptions ---------------------------------------------------------

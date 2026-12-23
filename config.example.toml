@@ -42,6 +42,12 @@ subscription_queue_hours = 48
 downloads_per_run = 50
 downloads_per_day = 100              # per user, in any 24 hours, over all their subscriptions
 
+# Songs you add to a playlist yourself: true keeps them, false drops them at its next run.
+# For playlists without a setting of their own (`reckonerr keep-added`).
+[playlists]
+keep_added_imports = false           # playlists imported by hand
+keep_added_subscriptions = false     # playlists re-imported on a schedule
+
 [state]
 database = "/config/reckonerr.db"
 keep_plans = 10                      # plans kept per user and source (the newest applied one always stays)
@@ -70,3 +76,4 @@ listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploratio
 # on_timeout = ""           # expire, accept or skip (likewise)
 # queue_hours = 0           # how long the last file may wait in its uploader's queue (likewise)
 # downloads_per_run = 50    # its own limit (default: the user's, then [limits])
+# keep_added = true         # songs you add to its playlist stay (default: [playlists])

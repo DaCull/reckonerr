@@ -53,6 +53,17 @@ CREATE TABLE shelf (
 );
 CREATE INDEX shelf_server ON shelf (user, source_key, server_song_id);
 """
+LAYOUT_4 = """
+ALTER TABLE playlists ADD COLUMN keep_added INTEGER;
+-- songs the listener put in a playlist, until they take them out or a run drops them
+CREATE TABLE added (
+    user TEXT NOT NULL, source_key TEXT NOT NULL, song_id INTEGER NOT NULL, server_song_id TEXT NOT NULL,
+    at REAL NOT NULL, PRIMARY KEY (user, source_key, song_id)
+);
+CREATE INDEX added_song ON added (song_id);
+INSERT INTO added (user, source_key, song_id, server_song_id, at)
+    SELECT user, source_key, song_id, server_song_id, 0 FROM shelf WHERE ours = 0;
+"""
 # reactions: played (value: how many times more), rated (the new rating, 0: taken back),
 # starred (1 or 0), removed, restored, added (by the listener, not by reckonerr)
 
@@ -108,7 +119,7 @@ def _has_mbid(c, song):
 
 def _merge(c, keep, other):
     """Two entries turn out to be one song: everything about the other goes to `keep`."""
-    for table in ("song_ids", "run_songs", "reactions", "removed", "shelf"):
+    for table in ("song_ids", "run_songs", "reactions", "removed", "shelf", "added"):
         c.execute(f"UPDATE OR IGNORE {table} SET song_id = ? WHERE song_id = ?", (keep, other))
         c.execute(f"DELETE FROM {table} WHERE song_id = ?", (other,))  # what `keep` had already
     c.execute("DELETE FROM songs WHERE id = ?", (other,))
@@ -249,18 +260,27 @@ class Memory:
         with self.state.write() as c:
             c.execute("DELETE FROM shelf WHERE user = ? AND source_key = ?", (user, key))
 
-    def fill_shelf(self, user, key, entries, wanted=(), at=None):
+    def fill_shelf(self, user, key, entries, wanted=None, kept=(), at=None):
         """The shelf as the playlist is now. wanted: (server song ID, song number) pairs
-        reckonerr put there; without them, everything there counts as its own."""
+        reckonerr put there, kept: the same for the listener's own; None: not known, so
+        everything counts as reckonerr's that isn't noted as the listener's."""
         with self.state.write() as c:
             c.execute("DELETE FROM shelf WHERE user = ? AND source_key = ?", (user, key))
-            asked = {}
-            for sid, song in wanted:
+            asked, theirs = {}, {sid: _now_called(c, song) for sid, song in kept}
+            for sid, song in wanted or ():
                 asked.setdefault(sid, []).append(_link(c, song, sid))
+            noted = self._added(c, user, key)
             for e in entries:
                 sid = e["server_song_id"]
-                for song in asked.get(sid) or [_entry_song(c, e)]:
-                    _shelve(c, user, key, _now_called(c, song), e, ours=not wanted or sid in asked)
+                if sid in asked or sid in theirs:
+                    songs = asked.get(sid) or [theirs[sid]]
+                elif wanted is None:
+                    songs = [_entry_song(c, e)]
+                else:
+                    continue  # put in this very moment: the next look finds it
+                for number in songs:
+                    song = _now_called(c, number)
+                    _shelve(c, user, key, song, e, ours=sid in asked or (wanted is None and song not in noted))
             for sid in asked.keys() - {e["server_song_id"] for e in entries}:  # its file is missing just now
                 for song in asked[sid]:
                     _shelve(c, user, key, _now_called(c, song), {"server_song_id": sid}, ours=True)
@@ -273,6 +293,21 @@ class Memory:
     def reading(self, user, key, at):
         with self.state.write() as c:
             self._read(c, user, key, at)
+
+    # -- songs the listener put in ----------------------------------------------
+    @staticmethod
+    def _added(c, user, key):
+        rows = c.execute("SELECT song_id FROM added WHERE user = ? AND source_key = ?", (user, key))
+        return {r[0] for r in rows.fetchall()}
+
+    def added(self, user, key):
+        """[(server song ID, song number)], in the order they were put in."""
+        rows = self.state.all("SELECT * FROM added WHERE user = ? AND source_key = ? ORDER BY at, song_id", (user, key))
+        return [(r["server_song_id"], r["song_id"]) for r in rows]
+
+    def drop_added(self, user, key):
+        with self.state.write() as c:
+            c.execute("DELETE FROM added WHERE user = ? AND source_key = ?", (user, key))
 
     def compare(self, user, key, entries):
         """The shelf's songs that aren't in the playlist any more, by ID or by what they are."""
@@ -300,6 +335,7 @@ class Memory:
             where = "user = ? AND source_key = ? AND song_id = ?"
             for s in [*removed, *dropped]:
                 c.execute(f"DELETE FROM shelf WHERE {where}", (user, key, s["song_id"]))
+                c.execute(f"DELETE FROM added WHERE {where}", (user, key, s["song_id"]))
             for s in removed:
                 c.execute(
                     "INSERT OR IGNORE INTO removed (user, source_key, song_id, at) VALUES (?, ?, ?, ?)",
@@ -317,6 +353,11 @@ class Memory:
                 if not shelf:
                     back = c.execute(f"DELETE FROM removed WHERE {where}", (user, key, song)).rowcount
                     react(song, "restored" if back else "added")
+                    c.execute(
+                        "INSERT OR REPLACE INTO added (user, source_key, song_id, server_song_id, at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (user, key, song, e["server_song_id"], at),
+                    )
                     _shelve(c, user, key, song, e, ours=bool(back))
                 for i, s in enumerate(shelf):
                     # one file standing for two songs asked for: what's done with it counts once
@@ -324,6 +365,10 @@ class Memory:
                         for kind, value in _changes(s, e):
                             react(s["song_id"], kind, value)
                     _shelve(c, user, key, s["song_id"], e, ours=s["ours"])
+                    c.execute(
+                        f"UPDATE added SET server_song_id = ? WHERE {where}",
+                        (e["server_song_id"], user, key, s["song_id"]),
+                    )
             self._read(c, user, key, at)
 
     # -- removed songs ----------------------------------------------------------
@@ -387,7 +432,7 @@ class Memory:
     def forget(self, user, everything):
         """Delete what's remembered about one listener. everything: also what keeps their
         playlists updated in place (for someone who has left the config)."""
-        tables = ["reactions", "removed", "shelf", "downloads", "misses", "plans"]
+        tables = ["reactions", "removed", "shelf", "added", "downloads", "misses", "plans"]
         with self.state.write() as c:
             c.execute("DELETE FROM run_songs WHERE run_id IN (SELECT id FROM runs WHERE user = ?)", (user,))
             for table in ["runs", *tables, *(["playlists"] if everything else [])]:
@@ -396,7 +441,9 @@ class Memory:
                 c.execute("DELETE FROM syncs WHERE substr(key, 1, ?) = ?", (len(user) + 1, f"{user}|"))
             else:
                 c.execute("UPDATE syncs SET plan_id = NULL WHERE substr(key, 1, ?) = ?", (len(user) + 1, f"{user}|"))
-            used = " UNION ".join(f"SELECT song_id FROM {t}" for t in ("run_songs", "reactions", "removed", "shelf"))
+            used = " UNION ".join(
+                f"SELECT song_id FROM {t}" for t in ("run_songs", "reactions", "removed", "shelf", "added")
+            )
             c.execute(f"DELETE FROM songs WHERE id NOT IN ({used})")
             c.execute("DELETE FROM song_ids WHERE song_id NOT IN (SELECT id FROM songs)")
         with self.state.lock, contextlib.suppress(Exception):

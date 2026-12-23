@@ -80,6 +80,15 @@ class Limits:
 
 
 @dataclass
+class Playlists:
+    """What happens to songs a listener adds to a playlist by hand, for playlists without
+    a setting of their own: kept, or dropped at the next run."""
+
+    keep_added_imports: bool = False  # playlists imported by hand
+    keep_added_subscriptions: bool = False  # playlists re-imported on a schedule
+
+
+@dataclass
 class State:
     database: str = "/config/reckonerr.db"
     keep_plans: int = 10  # plans kept per user and source (the newest applied one always stays)
@@ -112,6 +121,7 @@ class Subscription:
     on_timeout: str = ""  # expire, accept or skip (likewise)
     queue_hours: float = 0  # how long the last file may wait in its uploader's queue (likewise)
     downloads_per_run: int | str | None = None  # default: the user's, then [limits]
+    keep_added: bool | None = None  # songs the listener adds stay (default: [playlists])
 
     @property
     def interval_s(self):
@@ -137,6 +147,7 @@ class Config:
     import_: Import = field(default_factory=Import)
     review: Review = field(default_factory=Review)
     limits: Limits = field(default_factory=Limits)
+    playlists: Playlists = field(default_factory=Playlists)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -176,6 +187,14 @@ class Config:
         )
         return _limit(run), self.downloads_per_day(user)
 
+    def keep_added(self, user, source):
+        """Whether songs added to a source's playlist stay: its subscription's setting if
+        it has one, else the default for how it's made."""
+        for s in self.subscriptions:
+            if s.source == source and (s.user or user.name) == user.name:
+                return self.playlists.keep_added_subscriptions if s.keep_added is None else s.keep_added
+        return self.playlists.keep_added_imports
+
     def downloads_per_day(self, user):
         return _limit(self.limits.downloads_per_day if user.downloads_per_day is None else user.downloads_per_day)
 
@@ -194,6 +213,10 @@ def check_types(cls, values, where):
         if f.name.startswith("downloads_per_"):
             if v != UNLIMITED and (not isinstance(v, int) or isinstance(v, bool) or v < 0):
                 raise ValueError(f'{where} {f.name} must be a whole number, 0 for none, or "{UNLIMITED}" (not {v!r})')
+            continue
+        if f.name.startswith("keep_added"):
+            if not isinstance(v, bool):
+                raise ValueError(f"{where} {f.name} must be true or false (not {v!r})")
             continue
         if f.type not in kinds:
             continue

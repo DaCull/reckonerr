@@ -8,7 +8,7 @@ import pytest
 from test_limits import World, old_database
 
 from reckonerr import cli, config, delivery, importer, memory, subscriptions
-from reckonerr.state import State
+from reckonerr.state import LAYOUT, State
 
 DAY = 86400
 M1, M2 = "aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002"
@@ -36,6 +36,9 @@ class Server:
 
     def song_there(self, sid):
         return sid in self.files and sid not in self.missing
+
+    def playlist_songs(self, pid):
+        return [e["server_song_id"] for e in self.playlist_entries(pid)]
 
     def create(self, name, songs):
         self.lists[name] = list(songs)
@@ -388,7 +391,7 @@ def test_old_plans_become_the_first_history(tmp_path):
     (run,) = state.memory.runs()
     assert (run["at"], run["tool"], run["offered"], run["songs"]) == (5, "listenbrainz", 1, 2)
     assert state.memory.run(run["id"])["songs"][1]["why"] == "no matching file"
-    assert state._layout() == 3 and state.plan("odd")
+    assert state._layout() == LAYOUT and state.plan("odd")
 
 
 def test_a_failed_upgrade_changes_nothing(tmp_path, monkeypatch):
@@ -401,7 +404,7 @@ def test_a_failed_upgrade_changes_nothing(tmp_path, monkeypatch):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'songs'").fetchone()
     monkeypatch.undo()
-    assert State(path)._layout() == 3
+    assert State(path)._layout() == LAYOUT
 
 
 def test_after_the_upgrade_removals_count_from_the_first_look(world):

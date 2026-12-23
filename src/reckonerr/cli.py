@@ -1,5 +1,5 @@
 """Command line: reckonerr import plan|apply|run|review|show, sync,
-subscriptions, limits, playlists,
+subscriptions, limits, playlists, keep-added,
 history, removed, restore, forget, check-config, serve."""
 
 import argparse
@@ -103,23 +103,24 @@ def cmd_show(ctx, args):
         print("\napplied:\n" + importer.result_report(p, p["result"]))
 
 
-def _delivery(ctx, user):
-    return ServerPlaylist(ctx.server(user), ctx.state, user)
+def _delivery(ctx, user, p, choice=None):
+    keep = ctx.cfg.keep_added(user, p["source_ref"])
+    return ServerPlaylist(ctx.server(user), ctx.state, user, keep_added=keep, choice=choice)
 
 
-def _apply(ctx, p, skip, as_json, policy):
+def _apply(ctx, p, skip, args, policy):
     user = ctx.cfg.user(p["user"])
     result = importer.apply(
         p,
         ctx.trawlerr,
-        _delivery(ctx, user),
+        _delivery(ctx, user, p, args.keep_added),
         ctx.state,
         policy=policy,
         skip=skip,
         progress=_progress_fetch(),
         settings={**ctx.cfg.review_for(), "user": user.name},
     )
-    print(json.dumps(result, indent=2) if as_json else importer.result_report(p, result))
+    print(json.dumps(result, indent=2) if args.json else importer.result_report(p, result))
 
 
 def cmd_apply(ctx, args):
@@ -130,7 +131,7 @@ def cmd_apply(ctx, args):
         sys.exit(f"plan {args.plan} was already applied; make a new plan, or use --again")
     skip = {int(x) for x in args.skip.split(",") if x.strip()} if args.skip else set()
     policy = ctx.cfg.import_.policy() if args.when_sure else fetching.FETCH_ALL
-    _apply(ctx, p, skip, args.json, policy)
+    _apply(ctx, p, skip, args, policy)
 
 
 def cmd_run(ctx, args):
@@ -138,7 +139,8 @@ def cmd_run(ctx, args):
     unsure ones wait for `import review` (or are skipped), as configured."""
     args_json, args.json = args.json, False
     p = cmd_plan(ctx, args, report=False)
-    _apply(ctx, p, set(), args_json, ctx.cfg.import_.policy())
+    args.json = args_json
+    _apply(ctx, p, set(), args, ctx.cfg.import_.policy())
 
 
 def ask_review(row, track):
@@ -185,7 +187,9 @@ def cmd_review(ctx, args):
     if not sys.stdin.isatty():
         sys.exit("review asks you questions: run it in a terminal (docker exec -it reckonerr reckonerr ...)")
     user = ctx.cfg.user(p["user"])
-    result = importer.review(p, ctx.trawlerr, _delivery(ctx, user), ctx.state, ask_review, progress=_progress_fetch())
+    result = importer.review(
+        p, ctx.trawlerr, _delivery(ctx, user, p), ctx.state, ask_review, progress=_progress_fetch()
+    )
     print()
     print(importer.result_report(p, result))
 
@@ -197,16 +201,35 @@ def cmd_refresh(ctx, args):
     newer = ctx.state.latest_applied(p["user"], p["source_key"])
     if newer and newer["id"] != p["id"] and newer["created"] > p["created"]:
         sys.exit(f"plan {p['id']} has a newer run: reckonerr import refresh {newer['id']}")
-    result = importer.refresh(p, ctx.trawlerr, _delivery(ctx, ctx.cfg.user(p["user"])), ctx.state)
+    result = importer.refresh(p, ctx.trawlerr, _delivery(ctx, ctx.cfg.user(p["user"]), p), ctx.state)
     print(json.dumps(result, indent=2) if args.json else importer.result_report(p, result))
 
 
 def cmd_playlists(ctx, args):
     rows = ctx.state.playlists(args.user)
+    users = {u.name: u for u in ctx.cfg.users}
     for r in rows:
-        print(f'{r["user"]}: "{r["name"]}" (Navidrome {r["playlist_id"]}) from {r["source_key"]}')
-    if not rows:
-        print("no imported playlists yet")
+        print(f'{r["number"]:>3}. {r["user"]}: "{r["name"]}" (Navidrome {r["playlist_id"]}) from {r["source_key"]}')
+        if r["user"] not in users:
+            continue
+        last = ctx.state.latest_applied(r["user"], r["source_key"]) or {}
+        keep = r["keep_added"]
+        if keep is None:
+            keep = ctx.cfg.keep_added(users[r["user"]], last.get("source_ref"))
+        print(
+            f"     songs you add: {'kept' if keep else 'dropped at the next run'}"
+            f" ({'by default' if r['keep_added'] is None else 'set for this playlist'})"
+        )
+    print("change that: reckonerr keep-added <number> on|off|default" if rows else "no imported playlists yet")
+
+
+def cmd_keep_added(ctx, args):
+    p = next((p for p in ctx.state.playlists() if p["number"] == args.number), None)
+    if not p:
+        sys.exit(f"no playlist {args.number} (see reckonerr playlists)")
+    ctx.state.keep_added(p["user"], p["source_key"], {"on": True, "off": False, "default": None}[args.what])
+    said = {"on": "are kept", "off": "are dropped at its next run", "default": "follow the config again"}
+    print(f'songs {p["user"]} adds to "{p["name"]}" {said[args.what]}')
 
 
 def cmd_check_config(ctx, _args):
@@ -406,6 +429,14 @@ def cmd_forget(ctx, args):
         print(f"an old copy of the database may still have it: {copy} (delete it if you don't need it)")
 
 
+def _keep_added_option(p):
+    p.add_argument(
+        "--keep-added",
+        action=argparse.BooleanOptionalAction,
+        help="songs you add to this playlist yourself stay in it (default: as it was, then [playlists])",
+    )
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="reckonerr", description="Playlist bots for trawlerr and Navidrome.")
     ap.add_argument("--config", help=f"config file (default {config.DEFAULT_PATH} or $RECKONERR_CONFIG)")
@@ -422,6 +453,8 @@ def main(argv=None):
         p.add_argument("--user", help="whose playlist (default: the only configured user)")
         p.add_argument("--name", help="playlist name (default: from the source)")
         p.add_argument("--json", action="store_true")
+        if name == "run":
+            _keep_added_option(p)
         p.set_defaults(fn=fn)
     p = imp.add_parser("apply", help="fetch what a plan needs and build the playlist")
     p.add_argument("plan")
@@ -429,6 +462,7 @@ def main(argv=None):
     p.add_argument("--again", action="store_true", help="apply a plan that was already applied")
     p.add_argument("--when-sure", action="store_true", help="unsure tracks follow the [import] policy, as in run")
     p.add_argument("--json", action="store_true")
+    _keep_added_option(p)
     p.set_defaults(fn=cmd_apply)
     p = imp.add_parser("review", help="answer tracks waiting for your review, then update the playlist")
     p.add_argument("plan")
@@ -445,6 +479,10 @@ def main(argv=None):
     p = sub.add_parser("playlists", help="list imported playlists")
     p.add_argument("--user")
     p.set_defaults(fn=cmd_playlists)
+    p = sub.add_parser("keep-added", help="whether songs you add to a playlist yourself stay in it")
+    p.add_argument("number", type=int, help="its number in `reckonerr playlists`")
+    p.add_argument("what", choices=("on", "off", "default"))
+    p.set_defaults(fn=cmd_keep_added)
     p = sub.add_parser("history", help="past runs of each playlist, why each song was in it, what you did with it")
     p.add_argument("run", nargs="?", type=int, help="a run's number, to see its songs")
     p.add_argument("--user")

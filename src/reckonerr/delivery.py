@@ -34,8 +34,11 @@ class ServerPlaylist(Delivery):
     """A playlist owned by one user, kept in place across runs (same ID, so the
     user's apps keep following it)."""
 
-    def __init__(self, server, state, user, now=time.time):
+    def __init__(self, server, state, user, now=time.time, *, keep_added=False, choice=None):
+        """keep_added: whether songs the listener adds stay, unless the playlist has a
+        setting of its own; choice: that setting, to be remembered from now on."""
         self.server, self.state, self.user, self.now = server, state, user, now
+        self.keep_added, self.choice = keep_added, choice
 
     def known(self, key):
         return bool(self.state.playlist_for(self.user.name, key))
@@ -70,20 +73,29 @@ class ServerPlaylist(Delivery):
                     "%s: %d of %d songs are gone at once; not noted as removed", known["name"], len(gone), len(shelf)
                 )
                 gone = []
-            theirs = [s for s in gone if not s["ours"]]
-            removed = [s for s in gone if s["ours"] and self.server.song_there(s["server_song_id"])]
+            gone = [s for s in gone if self.server.song_there(s["server_song_id"])]
+            removed, theirs = [s for s in gone if s["ours"]], [s for s in gone if not s["ours"]]
             memory.note(user, key, entries, removed=removed, dropped=theirs, at=self.now())
 
     def publish(self, key, name, song_ids, note, songs=()):
         """songs: (server song ID, song number) pairs for the songs reckonerr asked for."""
         memory, user = self.state.memory, self.user.name
         with self._alone(key):
+            kept = self._kept(key, song_ids, songs)
+            if kept:
+                there = self.server.playlist_songs(self.state.playlist_for(user, key)["playlist_id"])
+                song_ids = with_added(song_ids, there, [sid for sid, _ in kept])
+                note += f" {len(kept)} more added by you."
             # nothing on the shelf while it changes: a change cut short mustn't look like
             # songs the listener took out
             memory.clear_shelf(user, key)
             playlist_id = self._put(key, name, song_ids)
+            if self.choice is not None:
+                self.state.keep_added(user, key, self.choice)
+            if not self._keeps(key):
+                memory.drop_added(user, key)
             try:
-                memory.fill_shelf(user, key, self.server.playlist_entries(playlist_id), songs, self.now())
+                memory.fill_shelf(user, key, self.server.playlist_entries(playlist_id), songs, kept, self.now())
             except (HttpError, OSError) as e:  # the songs are in place; the next look starts afresh
                 log.info("reading %s back failed: %s", name, e)
         stamp = time.strftime("%Y-%m-%d", time.localtime(self.now()))
@@ -93,6 +105,27 @@ class ServerPlaylist(Delivery):
             log.info("setting the comment on %s failed: %s", name, e)
         return playlist_id
 
+    def _keeps(self, key):
+        """Whether songs the listener adds to this playlist stay."""
+        own = (self.state.playlist_for(self.user.name, key) or {}).get("keep_added")
+        return next(bool(v) for v in (self.choice, own, self.keep_added) if v is not None)
+
+    def _kept(self, key, song_ids, songs):
+        """The listener's own songs to leave in, as (server song ID, song number)."""
+        added = self.state.memory.added(self.user.name, key)
+        known = self.state.playlist_for(self.user.name, key)
+        if not added or not self._keeps(key) or not self.server.exists(known["playlist_id"]):
+            return []
+        there, asked = self.server.playlist_songs(known["playlist_id"]), {song for _, song in songs}
+        return [
+            (sid, song)
+            for sid, song in added
+            if song not in asked
+            and sid not in song_ids
+            # out of the playlist without having been taken out: its file is, or was, missing
+            and (sid in there or self.server.song_there(sid))
+        ]
+
     def _put(self, key, name, song_ids):
         known = self.state.playlist_for(self.user.name, key)
         if known and self.server.exists(known["playlist_id"]):
@@ -101,6 +134,22 @@ class ServerPlaylist(Delivery):
             playlist_id = self.server.create(name, song_ids)
         self.state.remember_playlist(self.user.name, key, playlist_id, name)  # at once: or the next run makes another
         return playlist_id
+
+
+def with_added(wanted, there, added):
+    """The songs wanted, with the listener's own among them: each after the song it
+    follows in the playlist now (or the nearest one before that's still wanted)."""
+    out, place = list(wanted), {sid: i for i, sid in reversed(list(enumerate(there)))}
+    for sid in sorted(added, key=lambda s: place.get(s, len(there))):
+        before = there[: place.get(sid, 0)]
+        anchor = next((s for s in reversed(before) if s in out), None)
+        if anchor is not None:
+            out.insert(len(out) - out[::-1].index(anchor), sid)
+        elif place.get(sid) == 0:
+            out.insert(0, sid)
+        else:
+            out.append(sid)
+    return out
 
 
 def look_due(cfg, state, server_for, now=time.time, *, stop=None):

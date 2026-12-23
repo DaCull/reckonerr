@@ -163,8 +163,24 @@ reckonerr forget me --yes    # delete all of this for one listener
 **A song you take out of a playlist stays out of that playlist**, and isn't downloaded for
 it again. Other playlists can still have it. To bring it back, add it to the playlist
 again in your music app, or use `restore`; at the next run it's back in its place, if the
-source still lists it. Other songs you add yourself are noted, but the next run replaces
-them, as before.
+source still lists it.
+
+**Other songs you add yourself** are dropped at the playlist's next run, or kept where you
+put them: that's a setting of each playlist. Keeping suits a playlist imported once; in
+one that changes every week they pile up.
+
+```sh
+reckonerr playlists                # each playlist, its number and this setting
+reckonerr keep-added 2 on          # on, off, or default (the config's)
+reckonerr import run "Road Trip.csv" --keep-added
+```
+
+```toml
+[playlists]                        # for playlists without a setting of their own
+keep_added_imports = false         # imported by hand
+keep_added_subscriptions = false   # re-imported on a schedule; a subscription can also
+                                   # have its own `keep_added = true`
+```
 
 Not taken for a removal: a song whose file is missing at the moment (a mount that's down,
 say) or deleted, a file swapped for another copy of the same song, a deleted playlist, and
