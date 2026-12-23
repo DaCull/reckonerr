@@ -5,7 +5,7 @@ tested; another needs a class here and a line in SERVERS. A song is known by the
 server's own ID for it (server_song_id elsewhere), which means nothing on another server."""
 
 from . import __version__
-from .util import HttpError, http_json
+from .util import HttpError, http_json, norm
 
 # extras a server may have; what needs a missing one is switched off
 PLAYS = "plays"  # how often a user played each song
@@ -39,8 +39,14 @@ class MusicServer:
     def exists(self, playlist_id):
         return any(p.get("id") == playlist_id for p in self.playlists())
 
-    def song_exists(self, song_id):
-        """Whether the server still has this song (an error is raised, never a False)."""
+    def playlist_entries(self, playlist_id):
+        """The songs in a playlist, in order: server_song_id, artist, title, length, mbid,
+        and for this user plays, rating (0: none) and starred (None: the server can't say)."""
+        raise NotImplementedError
+
+    def song_there(self, song_id):
+        """Whether this song could be in a playlist: the server has it, and its file isn't
+        missing just now. An error is raised, never a False."""
         raise NotImplementedError
 
     def create(self, name, song_ids):
@@ -65,6 +71,7 @@ class SubsonicError(HttpError):
 
 
 NOT_FOUND = 70
+SEARCH = 200  # songs per search
 
 
 class Navidrome(MusicServer):
@@ -80,7 +87,7 @@ class Navidrome(MusicServer):
         """Reads are repeated when the server is briefly unwell; changes never are
         (Subsonic makes changes with GET too, and one may have been carried out
         although its answer was an error)."""
-        retries = 2 if endpoint.startswith("get") or endpoint in ("ping", "tokenInfo") else 0
+        retries = 2 if endpoint.startswith("get") or endpoint in ("ping", "tokenInfo", "search3") else 0
         base = {"apiKey": self.api_key, "v": "1.16.1", "c": f"reckonerr-{__version__}", "f": "json"}
         data = http_json("GET", f"{self.url}/rest/{endpoint}", params={**base, **params}, retries=retries)
         resp = (data or {}).get("subsonic-response") or {}
@@ -108,13 +115,40 @@ class Navidrome(MusicServer):
         pl = self._call("getPlaylist", id=playlist_id).get("playlist") or {}
         return [s["id"] for s in pl.get("entry") or []]
 
-    def song_exists(self, song_id):
+    def playlist_entries(self, playlist_id):
+        pl = self._call("getPlaylist", id=playlist_id).get("playlist") or {}
+        return [
+            {
+                "server_song_id": s["id"],
+                "artist": s.get("displayArtist") or s.get("artist") or "",
+                "title": s.get("title") or "",
+                "length": s.get("duration"),
+                "mbid": s.get("musicBrainzId") or None,
+                "plays": s.get("playCount") or 0,
+                "rating": s.get("userRating") or 0,
+                "starred": int(bool(s.get("starred"))),
+            }
+            for s in pl.get("entry") or []
+        ]
+
+    def song_there(self, song_id):
+        """A song whose file is missing (a mount is down, say) disappears from playlists,
+        but getSong still knows it. Only searches leave it out, so it's searched for."""
         try:
-            return bool(self._call("getSong", id=song_id).get("song"))
+            song = self._call("getSong", id=song_id).get("song") or {}
         except SubsonicError as e:
             if e.code == NOT_FOUND:
                 return False
             raise
+        title = song.get("title") or ""
+        for query in dict.fromkeys(
+            (song.get("musicBrainzId"), title, f"{title} {song.get('artist') or ''}", norm(title))
+        ):
+            if query and query.strip():
+                found = self._call("search3", query=query, songCount=SEARCH, artistCount=0, albumCount=0)
+                if any(s.get("id") == song_id for s in (found.get("searchResult3") or {}).get("song") or []):
+                    return True
+        return False
 
     def create(self, name, song_ids):
         pl = self._call("createPlaylist", name=name, songId=list(song_ids)).get("playlist") or {}

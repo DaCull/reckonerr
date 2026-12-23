@@ -4,11 +4,16 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import threading
 import time
 import uuid
+
+from . import memory
+
+log = logging.getLogger("reckonerr")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plans (
@@ -39,6 +44,7 @@ CREATE TABLE IF NOT EXISTS downloads (
 );
 CREATE INDEX IF NOT EXISTS downloads_user ON downloads (user, at);
 """,
+    3: memory.LAYOUT_3,
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -61,17 +67,22 @@ def _renamed(row, old, new):
 class State:
     def __init__(self, path, keep_plans=10):
         self.conn = sqlite3.connect(path, check_same_thread=False, timeout=30)
-        if path != ":memory:":  # the serve container and `docker exec` runs share this file
-            self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA busy_timeout = 30000")
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         self.keep_plans, self.path = keep_plans, path
+        self.memory = memory.Memory(self)
+        if path != ":memory:" and self._journal() != "wal":  # the service and `docker exec` runs share this file
+            with self.only_one("upgrade", wait=True):  # SQLite doesn't wait its turn for this change
+                self.conn.execute("PRAGMA journal_mode = WAL")
         if self._layout() < LAYOUT:
             with self.only_one("upgrade", wait=True):  # the service and a command may start together
                 if self._layout() < LAYOUT:
                     self._keep_a_copy()
                     self._upgrade()
+
+    def _journal(self):
+        return self.conn.execute("PRAGMA journal_mode").fetchone()[0]
 
     def _layout(self):
         return self.conn.execute("PRAGMA user_version").fetchone()[0]
@@ -107,7 +118,19 @@ class State:
             self.conn.commit()
             for number in sorted(STEPS):
                 if number > self._layout():
-                    self.conn.executescript(f"BEGIN;{STEPS[number]}PRAGMA user_version = {number};COMMIT;")
+                    self._step(number)
+
+    def _step(self, number):
+        """One layout step, whole or not at all."""
+        try:
+            self.conn.executescript(f"BEGIN IMMEDIATE;{STEPS[number]}")
+            if number == 3:
+                memory.from_plans(self.conn, _unpack, log)
+            self.conn.execute(f"PRAGMA user_version = {number}")
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     @contextlib.contextmanager
     def only_one(self, what, wait=False):
@@ -130,6 +153,22 @@ class State:
         finally:
             os.close(fd)
 
+    @contextlib.contextmanager
+    def write(self):
+        """The connection, inside one transaction, for this thread and process alone."""
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+
+    def all(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.conn.execute(sql, args)]
+
     def _exec(self, sql, args=()):
         with self.lock:
             self.conn.execute(sql, args)
@@ -143,8 +182,9 @@ class State:
     def save_plan(self, user, source, name, rows):
         plan_id = uuid.uuid4().hex[:8]
         self._exec(
-            "INSERT INTO plans (id, user, source_key, source_ref, name, created, rows) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (plan_id, user, source.key, source.ref, name, time.time(), _pack(rows)),
+            "INSERT INTO plans (id, user, source_key, source_ref, name, created, rows, tool, tool_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (plan_id, user, source.key, source.ref, name, time.time(), _pack(rows), source.tool, source.tool_version),
         )
         return plan_id
 
@@ -237,29 +277,23 @@ class State:
         """Count these rows as asked for, in order, as far as the limits (None: no limit)
         allow; {row: its id}. One step, also for other processes: two runs can't both
         have the last places."""
-        with self.lock:
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                used = self.conn.execute(
-                    "SELECT count(*) FROM downloads WHERE user = ? AND at > ?", (user, now - window_s)
-                ).fetchone()[0]
-                room = [len(rows)]
-                if per_run is not None:
-                    room.append(per_run)
-                if per_day is not None:
-                    room.append(per_day - used)
-                taken = {}
-                for n in rows[: max(0, min(room))]:
-                    cur = self.conn.execute(
-                        "INSERT INTO downloads (user, tool, source_key, plan_id, row, at) VALUES (?, ?, ?, ?, ?, ?)",
-                        (user, tool, source_key, plan_id, n, now),
-                    )
-                    taken[n] = cur.lastrowid
-                self.conn.execute("DELETE FROM downloads WHERE at < ?", (now - KEEP_DOWNLOADS_S,))
-                self.conn.commit()
-            except BaseException:
-                self.conn.rollback()
-                raise
+        with self.write() as c:
+            used = c.execute(
+                "SELECT count(*) FROM downloads WHERE user = ? AND at > ?", (user, now - window_s)
+            ).fetchone()[0]
+            room = [len(rows)]
+            if per_run is not None:
+                room.append(per_run)
+            if per_day is not None:
+                room.append(per_day - used)
+            taken = {}
+            for n in rows[: max(0, min(room))]:
+                cur = c.execute(
+                    "INSERT INTO downloads (user, tool, source_key, plan_id, row, at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (user, tool, source_key, plan_id, n, now),
+                )
+                taken[n] = cur.lastrowid
+            c.execute("DELETE FROM downloads WHERE at < ?", (now - KEEP_DOWNLOADS_S,))
         return taken
 
     def give_back_downloads(self, ids):

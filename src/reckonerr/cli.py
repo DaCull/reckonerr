@@ -1,9 +1,11 @@
 """Command line: reckonerr import plan|apply|run|review|show, sync,
-subscriptions, limits, playlists, check-config, serve."""
+subscriptions, limits, playlists,
+history, removed, restore, forget, check-config, serve."""
 
 import argparse
 import builtins
 import contextlib
+import glob
 import json
 import logging
 import signal
@@ -15,7 +17,7 @@ import time
 from . import __version__, config, fetching, importer, servers, subscriptions, tools
 from .availability import mmss
 from .clients import Trawlerr
-from .delivery import ServerPlaylist
+from .delivery import ServerPlaylist, look_due
 from .limits import DAY_S
 from .state import State
 from .util import HttpError
@@ -251,6 +253,10 @@ def cmd_serve(ctx, args):
                     subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.server, stop=stop)
                 except Exception:  # noqa: BLE001 - keep serving; the next tick tries again
                     log.exception("running subscriptions failed")
+            try:
+                look_due(ctx.cfg, ctx.state, ctx.server, stop=stop)
+            except Exception:  # noqa: BLE001 - likewise
+                log.exception("reading playlists failed")
             stop.wait(args.tick)
 
 
@@ -317,6 +323,89 @@ def cmd_limits(ctx, _args):
         print(line)
 
 
+def _when(at):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+
+
+def _did(reactions):
+    """What the listener did with a song, in words."""
+    plays = sum(r["value"] or 0 for r in reactions if r["kind"] == "played")
+    last = {r["kind"]: r["value"] for r in reactions if r["kind"] != "played"}
+    out = [f"played {plays} time{'s' if plays != 1 else ''}"] if plays else []
+    if "rated" in last:
+        out.append(f"rated {last['rated']}" if last["rated"] else "rating taken back")
+    if "starred" in last:
+        out.append("starred" if last["starred"] else "star taken back")
+    moves = [r["kind"] for r in reactions if r["kind"] in ("removed", "restored")]
+    return ", ".join(out + ([f"{moves[-1]} by you"] if moves else []))
+
+
+def cmd_history(ctx, args):
+    """The latest runs, or one run song by song."""
+    memory = ctx.state.memory
+    if args.run is None:
+        runs = memory.runs(args.user, count=args.count)
+        if args.json:
+            return print(json.dumps(runs, indent=2))
+        for r in runs:
+            still = f", unchanged until {_when(r['last_seen'])}" if r["last_seen"] - r["at"] > 60 else ""
+            print(
+                f'{r["id"]:>5}. "{r["name"]}" ({r["user"]}): {_when(r["at"])}{still}, '
+                f"{r['offered']} of {r['songs']} songs"
+            )
+        return print("one run, song by song: reckonerr history <number>" if runs else "no runs yet")
+    run = memory.run(args.run)
+    if not run:
+        sys.exit(f"no run {args.run}")
+    if args.json:
+        return print(json.dumps(run, indent=2))
+    print(f'"{run["name"]}" for {run["user"]}, {_when(run["at"])}, from the {run["tool"]} tool')
+    reasons = {s["reason"] for s in run["songs"]}
+    if len(reasons) == 1 and None not in reasons:
+        print(f"every song: {reasons.pop()}")
+    for s in run["songs"]:
+        did = _did(s["reactions"])
+        state = "" if s["status"] == "offered" else f"  [{s['status']}{': ' + s['why'] if s['why'] else ''}]"
+        print(f"{s['position']:>4}. {s['artist']} - {s['title']}{state}" + (f"  ({did})" if did else ""))
+        if len(reasons) > 1 and s["reason"]:
+            print(f"        {s['reason']}")
+    return None
+
+
+def cmd_removed(ctx, args):
+    found = ctx.state.memory.removals(args.user)
+    for r in found:
+        print(
+            f"{r['id']:>5}. {r['artist']} - {r['title']}  "
+            f'(from {r["user"]}\'s "{r["name"] or r["source_key"]}", {_when(r["at"])})'
+        )
+    print(
+        "bring one back: reckonerr restore <number>, or add it to the playlist again" if found else "no removed songs"
+    )
+
+
+def cmd_restore(ctx, args):
+    if not ctx.state.memory.restore(args.number, time.time()):
+        sys.exit(f"no removed song {args.number} (see reckonerr removed)")
+    print("it may come back: at the playlist's next run, if its source still lists it")
+
+
+def cmd_forget(ctx, args):
+    """Delete what reckonerr remembers about one listener."""
+    configured = args.user in {u.name for u in ctx.cfg.users}
+    if not args.yes:
+        sys.exit(
+            f"this deletes {args.user}'s history, reactions, removed songs and plans. The playlists themselves stay."
+            f"\nTo go ahead: reckonerr forget {args.user} --yes"
+        )
+    ctx.state.memory.forget(args.user, everything=not configured)
+    print(f"forgotten: {args.user}")
+    if configured:
+        print("they're still in the config, so which playlists are theirs is kept, and new history starts now")
+    for copy in sorted(glob.glob(glob.escape(ctx.cfg.state.database) + ".before-layout-*")):
+        print(f"an old copy of the database may still have it: {copy} (delete it if you don't need it)")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="reckonerr", description="Playlist bots for trawlerr and Navidrome.")
     ap.add_argument("--config", help=f"config file (default {config.DEFAULT_PATH} or $RECKONERR_CONFIG)")
@@ -356,6 +445,22 @@ def main(argv=None):
     p = sub.add_parser("playlists", help="list imported playlists")
     p.add_argument("--user")
     p.set_defaults(fn=cmd_playlists)
+    p = sub.add_parser("history", help="past runs of each playlist, why each song was in it, what you did with it")
+    p.add_argument("run", nargs="?", type=int, help="a run's number, to see its songs")
+    p.add_argument("--user")
+    p.add_argument("--count", type=int, default=20, help="how many runs to list (default 20)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_history)
+    p = sub.add_parser("removed", help="songs you took out of a playlist, which stay out of it")
+    p.add_argument("--user")
+    p.set_defaults(fn=cmd_removed)
+    p = sub.add_parser("restore", help="let a removed song come back")
+    p.add_argument("number", type=int, help="its number in `reckonerr removed`")
+    p.set_defaults(fn=cmd_restore)
+    p = sub.add_parser("forget", help="delete what's remembered about one listener")
+    p.add_argument("user")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(fn=cmd_forget)
     sub.add_parser("check-config", help="check settings, trawlerr and each user's Navidrome key").set_defaults(
         fn=cmd_check_config
     )

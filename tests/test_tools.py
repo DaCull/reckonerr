@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import urllib.parse
 
 import pytest
 from test_audit import row, subsonic
@@ -123,31 +124,45 @@ def test_stored_plans_keep_the_name_older_versions_read(tmp_path):
         assert p["rows"][0]["server_song_id"] == "nd-1" and "navidrome_id" not in p["rows"][0]
 
 
-def test_song_exists_tells_gone_from_trouble(monkeypatch):
+def test_a_missing_file_isnt_there(monkeypatch):
+    """getSong still knows a song whose file is missing; a playlist and a search leave it out."""
     monkeypatch.setattr("time.sleep", lambda s: None)
-    answers = {
-        "here": subsonic(song={"id": "here"}),
-        "gone": (
-            200,
-            {},
-            b'{"subsonic-response": {"status": "failed", "error": {"code": 70, "message": "gone"}}}',
-        ),
-        "key": (200, {}, b'{"subsonic-response": {"status": "failed", "error": {"code": 44, "message": "no"}}}'),
-        "down": (502, {}, b"{}"),
-    }
-    httpd, url, _ = server(lambda h: answers[h.path.split("&id=")[1].split("&")[0]])
+    no = '{"subsonic-response": {"status": "failed", "error": {"code": %d, "message": "x"}}}'
+    songs = {"here": "Maple Leaf Rag", "missing": "Night Drive", "odd": '"?"'}
+
+    def handle(h):
+        url = urllib.parse.urlparse(h.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+        if url.path.endswith("search3"):
+            return subsonic(searchResult3={"song": [{"id": "here"}] if q["query"] == "Maple Leaf Rag" else []})
+        if q["id"] in songs:
+            return subsonic(song={"id": q["id"], "title": songs[q["id"]], "artist": "Scott Joplin"})
+        return {"gone": (200, {}, (no % 70).encode()), "key": (200, {}, (no % 44).encode()), "down": (502, {}, b"")}[
+            q["id"]
+        ]
+
+    httpd, url, _ = server(handle)
     try:
         nav = servers.Navidrome(url, "k")
-        assert nav.song_exists("here") is True and nav.song_exists("gone") is False
+        assert [nav.song_there(s) for s in ("here", "missing", "odd", "gone")] == [True, False, False, False]
         for song in ("key", "down"):
             with pytest.raises(HttpError):
-                nav.song_exists(song)
+                nav.song_there(song)
     finally:
         httpd.shutdown()
 
 
 def test_every_server_has_what_playlists_need():
     for cls in servers.SERVERS.values():
-        for name in ("ping", "playlists", "playlist_songs", "song_exists", "create", "replace", "describe"):
+        for name in (
+            "ping",
+            "playlists",
+            "playlist_songs",
+            "playlist_entries",
+            "song_there",
+            "create",
+            "replace",
+            "describe",
+        ):
             assert getattr(cls, name) is not getattr(servers.MusicServer, name)
         assert cls.can <= {servers.PLAYS, servers.RATINGS, servers.LIBRARIES}

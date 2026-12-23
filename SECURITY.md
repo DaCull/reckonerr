@@ -25,5 +25,11 @@ releases (0.x): there are no backported fixes.
 - Keys live in `reckonerr.toml` (keep it `chmod 600`) or the environment. Requests
   never follow redirects, so a key can't be carried to another host.
 
+## What reckonerr remembers about listeners
+
+What each user was offered, played, rated, starred and took out is kept in
+`reckonerr.db`, next to the config, until it's deleted with `reckonerr forget <user>`.
+It isn't sent anywhere. Anyone who can read that folder can read it.
+
 Out of scope: problems in trawlerr, Navidrome or ListenBrainz themselves (report
 those to their projects).

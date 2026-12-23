@@ -52,6 +52,12 @@ class Nav:
         self.lists[pid] = list(songs)
         return pid
 
+    def playlist_entries(self, pid):
+        return [{"server_song_id": s} for s in self.lists[pid]]
+
+    def song_there(self, song):
+        return True
+
     def describe(self, pid, comment):
         raise HttpError(500, "updatePlaylist")
 
@@ -94,9 +100,9 @@ def test_songs_without_an_id_dont_empty_the_playlist(tmp_path):
     delivery = ServerPlaylist(nav, state, config.User("me"))
     delivery.publish("lb:x", "Mine", ["a", "b"], "note")
     p = {"rows": [row(1), row(2)], "source_key": "lb:x", "source_ref": "x", "name": "Mine", "result": None}
-    importer.publish(p, delivery, Fixed(), {"1": ["j", 0], "2": ["j", 1]})
+    importer.publish(p, delivery, Fixed(), {"1": ["j", 0], "2": ["j", 1]}, state=state)
     assert nav.lists == {"p0": ["a", "b"]}
-    importer.publish(p, delivery, Fixed("not_found"), {"1": ["j", 0], "2": ["j", 1]})
+    importer.publish(p, delivery, Fixed("not_found"), {"1": ["j", 0], "2": ["j", 1]}, state=state)
     assert nav.lists == {"p0": []}  # really gone: the playlist follows, as before
 
 

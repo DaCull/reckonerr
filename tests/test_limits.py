@@ -67,6 +67,12 @@ class Nav:
         self.lists[pid] = list(songs)
         return pid
 
+    def playlist_entries(self, pid):
+        return [{"server_song_id": s} for s in self.lists[pid]]
+
+    def song_there(self, song):
+        return True
+
     def describe(self, *a):
         pass
 

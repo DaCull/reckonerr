@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.9, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.10, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -146,6 +146,33 @@ count.
 Imports you start yourself (`import apply`, `import run`) aren't limited or counted.
 `reckonerr sync` is, unless you add `--no-limit`. `reckonerr limits` shows what's used.
 
+## History, and songs you take out
+
+reckonerr remembers each run: the songs, why each was in it, and what became of it. Once a
+day, and right before it changes a playlist, it reads the playlist back and notes what you
+did with the songs: played, rated, starred, taken out or put in.
+
+```sh
+reckonerr history            # the latest runs
+reckonerr history 12         # one run: each song, why it was there, what you did with it
+reckonerr removed            # songs you took out
+reckonerr restore 3          # let one come back
+reckonerr forget me --yes    # delete all of this for one listener
+```
+
+**A song you take out of a playlist stays out of that playlist**, and isn't downloaded for
+it again. Other playlists can still have it. To bring it back, add it to the playlist
+again in your music app, or use `restore`; at the next run it's back in its place, if the
+source still lists it. Other songs you add yourself are noted, but the next run replaces
+them, as before.
+
+Not taken for a removal: a song whose file is missing at the moment (a mount that's down,
+say) or deleted, a file swapped for another copy of the same song, a deleted playlist, and
+more than half of a playlist gone at once (over five songs).
+
+"Played" means the play count went up while the song was in the playlist; it may have been
+played from somewhere else. Skips can't be seen this way.
+
 ## How it's built
 
 Three layers, shared by every bot to come: **availability** (which recording a
@@ -154,10 +181,11 @@ wanted track is, whether it's already playable, how sure the match is),
 a playlist on the music server today, a live session queue later).
 
 Lists of songs come from **tools** (`tools.py`): the ListenBrainz one and the file one,
-so far. A tool gets plain data, only what it said it needs, and never a key to Navidrome
-or trawlerr; it returns plain data, which is checked before it's used. It only suggests:
-asking for songs and writing playlists is the core's job. This interface is internal and
-will change while more tools are added.
+so far. What's remembered about songs and listeners is in `memory.py`. A tool gets plain
+data, only what it said it needs, and never a key to Navidrome or trawlerr; it returns
+plain data, which is checked before it's used. It only suggests: asking for songs and
+writing playlists is the core's job. This interface is internal and will change while
+more tools are added.
 
 Everything about the **music server** is behind one class (`servers.py`). Navidrome is the
 only server supported and tested. Others that speak OpenSubsonic could be added there.

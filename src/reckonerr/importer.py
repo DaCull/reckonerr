@@ -12,13 +12,23 @@ def plan(source, trawlerr, progress=lambda i, n, row: None, user=None):
     return availability.resolve(source.entries, trawlerr, progress, user)
 
 
-def publish(p, delivery, trawlerr, mapping, skipped_by_policy=(), *, over_limit=()):
+def unwanted(p, songs, delivery):
+    """The rows whose song the listener took out of this playlist."""
+    out = delivery.removed(p["source_key"])
+    return {n for n, song in songs.items() if song in out}
+
+
+def publish(p, delivery, trawlerr, mapping, *, state, held=(), over_limit=()):
     """Read back what each row became and make the playlist match."""
     rows = p["rows"]
     current = fetching.tracks(mapping, trawlerr) if mapping else {}
-    ids, fetched, missing, waiting, uploading, blocked = fetching.outcome(
-        rows, current, {*skipped_by_policy, *over_limit}
+    delivery.look(p["source_key"])  # right before it changes: the listener may have been at it
+    songs = state.memory.songs_of(rows)
+    removed = unwanted(p, songs, delivery)
+    offered, fetched, missing, waiting, uploading, blocked = fetching.outcome(
+        rows, current, {*held, *over_limit, *removed}
     )
+    ids = [song for _, song in offered]
     result = {
         "tracks": mapping,  # row number -> [trawlerr request, track index]
         "tracks_in_playlist": len(ids),
@@ -28,8 +38,9 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=(), *, over_limit=
         "uploading": uploading,  # waiting in an uploader's queue
         "blocked": blocked,  # left out: blocked for this user
         "skipped": [r["n"] for r in rows if r["skip"]],
-        "held_back": list(skipped_by_policy),
+        "held_back": list(held),
         "over_limit": list(over_limit),  # not asked for: the download limit was reached
+        "removed": sorted(removed),  # the listener took them out of this playlist
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
     }
     # every song is there, but trawlerr couldn't get the music server's IDs for them: that's a
@@ -40,7 +51,8 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=(), *, over_limit=
         note = f"Imported by reckonerr from {p['source_ref']}: {len(ids)} of {len(rows)} tracks."
         if not ids:
             note += " None of them are playable right now."
-        result["playlist_id"] = delivery.publish(p["source_key"], p["name"], ids, note)
+        asked = [(sid, songs[n]) for n, sid in offered]
+        result["playlist_id"] = delivery.publish(p["source_key"], p["name"], ids, note, asked)
     return result
 
 
@@ -100,18 +112,25 @@ def apply(
     """Fetch what the plan needs (unsure tracks per policy), then update the playlist.
     Tracks still waiting in the previous run's review are carried over, not asked again.
     allowance: the download limit of an automatic run (None: no limit)."""
-    carry = carried(state, trawlerr, p)
+    delivery.look(p["source_key"])
+    removed = unwanted(p, state.memory.songs_of(p["rows"]), delivery)
+    carry = {n: v for n, v in carried(state, trawlerr, p).items() if n not in removed}
     for r in p["rows"]:
         r["skip"] = r["n"] in set(skip) and r["n"] not in carry
     mapping, held, over = fetching.fetch(
-        p["rows"], trawlerr, policy, progress, settings=settings, carry=carry, allowance=allowance
+        p["rows"], trawlerr, policy, progress, settings=settings, carry=carry, allowance=allowance, leave_out=removed
     )
-    result = publish(p, delivery, trawlerr, mapping, held, over_limit=over)
+    result = publish(p, delivery, trawlerr, mapping, state=state, held=held, over_limit=over)
     own = [job for n, (job, _) in mapping.items() if int(n) not in carry]
     result["trawlerr_request"] = own[0] if own else None  # this run's own request, not a carried one
     result["carried"] = sorted(carry)
-    state.mark_applied(p["id"], result, p["rows"])
+    _keep(p, result, delivery, state)
     return result
+
+
+def _keep(p, result, delivery, state):
+    state.mark_applied(p["id"], result, p["rows"])
+    state.memory.record(p, result, delivery.now())
 
 
 def refresh(p, trawlerr, delivery, state):
@@ -119,8 +138,11 @@ def refresh(p, trawlerr, delivery, state):
     review answered elsewhere) and update the playlist."""
     result = p.get("result") or {}
     held, over = result.get("held_back") or [], result.get("over_limit") or []
-    result = {**result, **publish(p, delivery, trawlerr, result.get("tracks") or {}, held, over_limit=over)}
-    state.mark_applied(p["id"], result, p["rows"])
+    result = {
+        **result,
+        **publish(p, delivery, trawlerr, result.get("tracks") or {}, state=state, held=held, over_limit=over),
+    }
+    _keep(p, result, delivery, state)
     return result
 
 
@@ -143,8 +165,8 @@ def review(p, trawlerr, delivery, state, ask, *, progress=lambda st: None):
     for job in decided:
         trawlerr.wait(job, progress)
     held, over = result.get("held_back") or [], result.get("over_limit") or []
-    result = {**result, **publish(p, delivery, trawlerr, mapping, held, over_limit=over)}
-    state.mark_applied(p["id"], result, p["rows"])
+    result = {**result, **publish(p, delivery, trawlerr, mapping, state=state, held=held, over_limit=over)}
+    _keep(p, result, delivery, state)
     return result
 
 
@@ -207,6 +229,9 @@ def result_report(p, result):
     if result.get("blocked"):
         lines.append(f"left out, blocked for {p['user']}:")
         lines += [f"  {m['n']:>3}. {m['label']}" for m in result["blocked"]]
+    if result.get("removed"):
+        lines.append("left out, you took them out of this playlist (reckonerr removed: to bring one back):")
+        lines += [f"  {n:>3}. {rows[n]['entry']['artist']} - {rows[n]['entry']['title']}" for n in result["removed"]]
     if result["missing"]:
         lines.append("not in the playlist:")
         lines += [f"  {m['n']:>3}. {m['label']}: {m['why']}" for m in result["missing"]]

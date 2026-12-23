@@ -91,24 +91,26 @@ def test_waiting_gives_up_when_nothing_moves():
 
 
 def test_a_playlist_with_nothing_playable_is_emptied_not_left_stale():
-    class Delivery:
+    from reckonerr.delivery import Delivery as Base
+
+    class Delivery(Base):
         def __init__(self, known):
             self.k, self.sent = known, []
 
         def known(self, key):
             return self.k
 
-        def publish(self, key, name, ids, note):
+        def publish(self, key, name, ids, note, songs=()):
             self.sent.append((ids, note))
             return "pl-1"
 
     p = {"rows": [], "source_key": "k", "source_ref": "a list", "name": "Night Drive", "result": {}}
     existing, fresh = Delivery(True), Delivery(False)
-    assert importer.publish(p, existing, None, {})["playlist_id"] == "pl-1"
+    assert importer.publish(p, existing, None, {}, state=State(":memory:"))["playlist_id"] == "pl-1"
     assert existing.sent == [
         ([], "Imported by reckonerr from a list: 0 of 0 tracks. None of them are playable right now.")
     ]
-    importer.publish(p, fresh, None, {})
+    importer.publish(p, fresh, None, {}, state=State(":memory:"))
     assert fresh.sent == []  # no empty playlist made from nothing
 
 
@@ -134,7 +136,7 @@ def test_plans_are_kept_to_a_number_and_found_by_request_quickly(tmp_path):
     from types import SimpleNamespace
 
     state = State(str(tmp_path / "s.db"), keep_plans=3)
-    src = SimpleNamespace(key="lb:x", ref="a list")
+    src = SimpleNamespace(key="lb:x", ref="a list", tool="file", tool_version="1")
     ids = []
     for i in range(6):
         pid = state.save_plan("me", src, "List", [{"n": 1}])

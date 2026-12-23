@@ -31,16 +31,17 @@ def action_for(row, policy):
     return policy.get(row["confidence"], "review")
 
 
-def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None, allowance=None):
+def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None, allowance=None, leave_out=()):
     """One trawlerr request for every row that needs fetching or review. Returns the
     mapping row number -> [request id, track index], rows the policy skipped, and rows
     over the download limit (allowance; None: no limit).
     carry: rows still waiting in an earlier run's review ({row: [request, index]}),
-    which aren't asked for again."""
+    which aren't asked for again.
+    leave_out: rows the listener doesn't want, which aren't asked for at all."""
     carry = carry or {}
     send, skipped = [], []
     for r in rows:
-        if r["n"] in carry:
+        if r["n"] in carry or r["n"] in leave_out:
             continue
         act = action_for(r, policy)
         if act == "skip":
@@ -91,7 +92,7 @@ def tracks(mapping, trawlerr):
 
 
 def outcome(rows, current, left_out=()):
-    """Song IDs in source order, plus what was fetched, is missing, waits for your
+    """Songs in source order (row number, server song ID), plus what was fetched, is missing, waits for your
     review, waits in an uploader's queue, or is blocked for the user."""
     ids, fetched, missing, waiting, uploading, blocked = [], [], [], [], [], []
     for r in rows:
@@ -104,7 +105,7 @@ def outcome(rows, current, left_out=()):
             continue
         song = r.get("server_song_id") if t is None else t.get("server_song_id")
         if song:
-            ids.append(song)
+            ids.append((r["n"], song))
             if t and t["state"] == "fetched":
                 fetched.append(r["n"])
         elif t and t["state"] == "awaiting_review":

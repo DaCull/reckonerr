@@ -58,7 +58,7 @@ def _sync(cfg, trawlerr, state, server_for, sub, *, user, now, progress, slot, l
     p = state.plan(plan_id)
     t = now()
     skip = {r["n"] for r in rows if not ready(r) and state.recent_miss(user.name, src.key, label(r), t, MISS_RETRY_S)}
-    delivery = ServerPlaylist(server_for(user), state, user)
+    delivery = ServerPlaylist(server_for(user), state, user, now)
     per_run, per_day = cfg.downloads_for(sub)
     allowance = (
         Allowance(state, user.name, src.key, plan_id, per_run=per_run, per_day=per_day, tool=src.tool, now=now)
