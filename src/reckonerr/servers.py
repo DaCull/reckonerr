@@ -5,6 +5,7 @@ tested; another needs a class here and a line in SERVERS. A song is known by the
 server's own ID for it (server_song_id elsewhere), which means nothing on another server."""
 
 from . import __version__
+from .gather import credited
 from .util import HttpError, http_json, norm
 
 # extras a server may have; what needs a missing one is switched off
@@ -44,6 +45,10 @@ class MusicServer:
         and for this user plays, rating (0: none) and starred (None: the server can't say)."""
         raise NotImplementedError
 
+    def songs_by(self, artist):
+        """The library's songs with this artist in the credit, as playlist_entries has them."""
+        raise NotImplementedError
+
     def song_there(self, song_id):
         """Whether this song could be in a playlist: the server has it, and its file isn't
         missing just now. An error is raised, never a False."""
@@ -72,6 +77,7 @@ class SubsonicError(HttpError):
 
 NOT_FOUND = 70
 SEARCH = 200  # songs per search
+MANY_SONGS = 500
 
 
 class Navidrome(MusicServer):
@@ -117,19 +123,27 @@ class Navidrome(MusicServer):
 
     def playlist_entries(self, playlist_id):
         pl = self._call("getPlaylist", id=playlist_id).get("playlist") or {}
-        return [
-            {
-                "server_song_id": s["id"],
-                "artist": s.get("displayArtist") or s.get("artist") or "",
-                "title": s.get("title") or "",
-                "length": s.get("duration"),
-                "mbid": s.get("musicBrainzId") or None,
-                "plays": s.get("playCount") or 0,
-                "rating": s.get("userRating") or 0,
-                "starred": int(bool(s.get("starred"))),
-            }
-            for s in pl.get("entry") or []
-        ]
+        return [self._entry(s) for s in pl.get("entry") or []]
+
+    @staticmethod
+    def _entry(s):
+        return {
+            "server_song_id": s["id"],
+            "artist": s.get("displayArtist") or s.get("artist") or "",
+            "title": s.get("title") or "",
+            "album": s.get("album"),
+            "length": s.get("duration"),
+            "mbid": s.get("musicBrainzId") or None,
+            "plays": s.get("playCount") or 0,
+            "rating": s.get("userRating") or 0,
+            "starred": int(bool(s.get("starred"))),
+        }
+
+    def songs_by(self, artist):
+        query = norm(artist) or artist  # quotes and the like have a meaning in a search
+        found = self._call("search3", query=query, songCount=MANY_SONGS, artistCount=0, albumCount=0)
+        entries = [self._entry(s) for s in (found.get("searchResult3") or {}).get("song") or []]
+        return [e for e in entries if credited(artist) & credited(e["artist"])]
 
     def song_there(self, song_id):
         """A song whose file is missing (a mount is down, say) disappears from playlists,

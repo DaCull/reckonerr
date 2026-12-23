@@ -9,6 +9,7 @@ import contextlib
 import json
 import re
 
+from .gather import credited, title_key
 from .util import norm
 
 SAME_LENGTH_S = 3.0
@@ -406,6 +407,16 @@ class Memory:
             return True
 
     # -- history ----------------------------------------------------------------
+    def offered_since(self, user, since):
+        """{(artist key, title key)} of the songs offered to them in runs that were current
+        since then, and that they still had in a playlist."""
+        rows = self.state.all(
+            "SELECT DISTINCT s.artist, s.title FROM runs r JOIN run_songs rs ON rs.run_id = r.id "
+            "JOIN songs s ON s.id = rs.song_id WHERE r.user = ? AND r.last_seen >= ? AND rs.status = 'offered'",
+            (user, since),
+        )
+        return {(who, title_key(r["title"])) for r in rows for who in credited(r["artist"])}
+
     def runs(self, user=None, key=None, count=20):
         return self.state.all(
             "SELECT r.*, (SELECT count(*) FROM run_songs s WHERE s.run_id = r.id) AS songs, "
@@ -454,7 +465,14 @@ class Memory:
             for table in ["runs", *tables, *(["playlists"] if everything else [])]:
                 c.execute(f"DELETE FROM {table} WHERE user = ?", (user,))
             if everything:
-                c.execute("DELETE FROM api_keys WHERE user = ?", (user,))
+                c.execute("DELETE FROM api_keys WHERE people IS NULL AND user = ?", (user,))
+                for k in c.execute("SELECT id, people FROM api_keys WHERE people IS NOT NULL").fetchall():
+                    left = [p for p in json.loads(k["people"]) if p != user]
+                    if left:
+                        now = (json.dumps(left), left[0], k["id"])
+                        c.execute("UPDATE api_keys SET people = ?, user = ? WHERE id = ?", now)
+                    else:
+                        c.execute("DELETE FROM api_keys WHERE id = ?", (k["id"],))
                 c.execute("DELETE FROM syncs WHERE substr(key, 1, ?) = ?", (len(user) + 1, f"{user}|"))
             else:
                 c.execute("UPDATE syncs SET plan_id = NULL WHERE substr(key, 1, ?) = ?", (len(user) + 1, f"{user}|"))

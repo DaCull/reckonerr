@@ -7,6 +7,9 @@ import re
 import tomllib
 from dataclasses import dataclass, field
 
+from .radio import Settings as RadioSettings
+from .radio import setting as radio_setting
+
 DEFAULT_PATH = "/config/reckonerr.toml"
 MBID_LIKE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-", re.IGNORECASE)
 
@@ -157,6 +160,7 @@ class Config:
     limits: Limits = field(default_factory=Limits)
     playlists: Playlists = field(default_factory=Playlists)
     server: Server = field(default_factory=Server)
+    radio: RadioSettings = field(default_factory=RadioSettings)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -267,6 +271,10 @@ def load(path=None):
                 if "source" not in s or set(s) - keys:
                     raise ValueError(f"[[subscriptions]] entries need a source; known keys: {sorted(keys)}")
                 cfg.subscriptions.append(Subscription(**s))
+            continue
+        if section == "radio":
+            for key, value in values.items():
+                setattr(cfg.radio, key, radio_setting(key, value))
             continue
         target = getattr(cfg, "import_" if section == "import" else section, None)
         if target is None:

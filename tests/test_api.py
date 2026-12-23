@@ -24,8 +24,8 @@ class Served:
         world.tick()
         self.api = api.Api(world.cfg, world.state, world.trawlerr, lambda u: world.nav, now=lambda: world.t)
         self.keys = Keys(world.state, lambda: world.t)
-        self.key = {u: self.keys.create(f"{u} app", u) for u in ("me", "other")}
-        self.key["admin"] = self.keys.create("admin app", None)
+        self.key = {u: self.keys.create(f"{u} app", [u]) for u in ("me", "other")}
+        self.key["admin"] = self.keys.create("admin app", None, manage=True)
         self.stop = threading.Event()
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -64,8 +64,10 @@ def served(tmp_path, monkeypatch):
 
 def test_who_is_asking(served):
     assert served.ask("/health", None) == (200, {"status": "ok", "version": api.__version__})
-    assert served.get("/me") == {"name": "me app", "user": "me", "admin": False}
-    assert served.get("/me", "admin") == {"name": "admin app", "user": None, "admin": True}
+    assert served.get("/me") == {"name": "me app", "users": ["me"], "everyone": False, "manage": False}
+    assert served.get("/me", "admin") == {
+        "name": "admin app", "users": ["me", "other"], "everyone": True, "manage": True,
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize("key", [None, "", "rck_wrong", "x", "é" * 5])
@@ -138,7 +140,7 @@ def test_one_listener_never_sees_anothers(served):
         assert served.ask(path + "?user=other")[0] == 403
         assert served.get(path + "?user=me") == served.get(path)
         assert served.get(path + "?user=other", "admin") == served.get(path, "other")
-        assert served.ask(path + "?user=nobody", "admin")[0] == 404
+        assert served.ask(path + "?user=nobody", "admin")[0] == 403
 
 
 def test_what_is_answered_holds_no_keys(served):
@@ -225,8 +227,8 @@ def test_keys(served, tmp_path, capsys):
     assert not any(served.key["me"] in str(r) or served.key["me"][4:] in str(r) for r in rows)
     (tmp_path / "c.toml").write_text(f'[state]\ndatabase = "{tmp_path}/s.db"\n[[users]]\nname = "me"\n')
     args = ["--config", str(tmp_path / "c.toml"), "keys"]
-    for bad in (["--add", "x"], ["--add", "x", "--user", "me", "--admin"], ["--add", "x", "--user", "nobody"],
-                ["--add", "me app", "--user", "me"], ["--add", "\x1b[2J", "--admin"],
+    for bad in (["--add", "x"], ["--add", "x", "--user", "me", "--everyone"], ["--add", "x", "--user", "nobody"],
+                ["--add", "me app", "--user", "me"], ["--add", "\x1b[2J", "--everyone"],
                 ["--revoke", "nothing"]):  # fmt: skip
         with pytest.raises(SystemExit):
             cli.main([*args, *bad])
@@ -235,7 +237,9 @@ def test_keys(served, tmp_path, capsys):
     assert served.get("/me", "new")["name"] == "player"
     cli.main(args)
     out = capsys.readouterr().out
-    assert "player: me" in out and "admin app: admin" in out and "rck_" not in out
+    assert (
+        "player: for me, may use," in out and "admin app: for everyone, may use and manage" in out and "rck_" not in out
+    )
     cli.main([*args, "--revoke", "player"])
     assert served.ask("/me", "new")[0] == 401
 
@@ -268,3 +272,36 @@ def test_it_doesnt_listen_without_a_key(tmp_path, monkeypatch):
     stop.set()
     t.join(5)
     assert not open_()
+
+
+def test_a_service_for_several_people(served):
+    w = served.w
+    w.cfg.users.append(config.User("third", "k3"))
+    served.key["two"] = served.keys.create("web page", ["me", "other"])
+    assert served.get("/me", "two")["users"] == ["me", "other"]
+    assert {p["user"] for p in served.get("/playlists", "two")["playlists"]} == {"me", "other"}
+    assert served.get("/playlists?user=other", "two") == served.get("/playlists", "other")
+    assert served.ask("/playlists?user=third", "two")[0] == 403
+    assert {u["user"] for u in served.get("/limits", "two")["limits"]} == {"me", "other"}
+    w.memory.forget("me", everything=True)
+    assert served.get("/me", "two")["users"] == ["other"]
+
+
+def test_keys_from_the_version_before(tmp_path):
+    from reckonerr.state import State
+
+    state = State(str(tmp_path / "s.db"))
+    state.conn.executescript(
+        "ALTER TABLE api_keys DROP COLUMN people; ALTER TABLE api_keys DROP COLUMN manage; DROP TABLE gathered;"
+        "INSERT INTO api_keys (id, name, user, hash, created) "
+        "VALUES ('1', 'mine', 'me', 'a', 1), ('2', 'all', NULL, 'b', 2);"
+        "PRAGMA user_version = 5;"
+    )
+    keys = Keys(State(str(tmp_path / "s.db")))
+    assert [(k["name"], k["people"], k["manage"]) for k in keys.list()] == [
+        ("mine", ["me"], False),
+        ("all", None, True),
+    ]
+    keys.create("several", ["me", "other"])
+    # going back to 0.11, which only reads `user`: never more than it may
+    assert keys.state.all("SELECT user FROM api_keys WHERE name = 'several'") == [{"user": "me"}]

@@ -1,8 +1,9 @@
 """Tools: what comes up with songs. A tool only suggests; the core asks trawlerr for
 songs and writes playlists.
 
-One kind so far: a planner that hands over a ready-made list. It's a function that gets
-plain data (what it said it needs, and nothing else) and returns plain data:
+Two kinds so far: gatherers, which say what goes with a starting song (gather.py), and
+planners that hand over a ready-made list. Each is a function that gets
+plain data (what it said it needs, and nothing else) and returns plain data. A list:
 
     {"interface": 1, "key": ..., "title": ..., "songs": [
         {"artist": ..., "title": ..., "album": ..., "length": seconds,
@@ -17,6 +18,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from . import gather as gatherers
 from . import sources
 from .sources import MBID, Entry, Source
 
@@ -38,7 +40,7 @@ class Tool:
     name: str
     version: str
     handles: Callable  # (what the user gave) -> is it this tool's?
-    make: Callable  # (request) -> the list, as above
+    make: Callable  # (request) -> its answer
     needs: tuple = field(default=())  # names from GRANTS
     tier: int = 1  # the least hardware it's meant for (1: any home server)
 
@@ -77,6 +79,74 @@ def make_list(cfg, user, ref):
     tool = next(t for t in TOOLS if t.handles(ref))
     request = {"interface": INTERFACE, "source": ref, **{n: GRANTS[n](cfg, user) for n in tool.needs}}
     return checked(tool, tool.make(request), ref)
+
+
+# what the radio asks, by the name its settings and the cache use
+GATHERERS = {
+    "deezer": Tool("deezer", "1", lambda ref: False, gatherers.deezer),
+    "youtube": Tool("youtube", "1", lambda ref: False, gatherers.youtube),
+    "listenbrainz": Tool(
+        "listenbrainz", "1", lambda ref: False, gatherers.listenbrainz, ("listenbrainz_url", "listenbrainz_token")
+    ),
+}
+
+
+def gather(cfg, user, name, start, depth):
+    """What one service says goes with a starting song (an Entry), checked."""
+    tool = GATHERERS[name]
+    asked = {"interface": INTERFACE, "artist": start.artist, "title": start.title, "mbid": start.mbid, "depth": depth}
+    return checked_gathering(tool, tool.make(asked | {n: GRANTS[n](cfg, user) for n in tool.needs}))
+
+
+def checked_gathering(tool, answer):
+    """A gatherer's answer, with what can't be used left out: one odd song from a service
+    mustn't cost the rest."""
+    try:
+        answer = json.loads(json.dumps(answer, allow_nan=False))
+        if answer["interface"] != INTERFACE:
+            raise ValueError(f"it isn't interface {INTERFACE}")
+        artists, songs, notes = answer["artists"], answer["songs"], answer["notes"]
+        if not all(isinstance(x, list) for x in (artists, songs, notes)):
+            raise ValueError("artists, songs and notes must be lists")
+    except (TypeError, ValueError, KeyError, RecursionError) as e:
+        raise ValueError(f"the {tool.name} tool's answer can't be used ({type(e).__name__}: {e})") from None
+
+    def text(v):
+        return isinstance(v, str) and len(v.strip()) > 0 and len(v) <= MAX_TEXT
+
+    def place(v):
+        return v is None or (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_SONGS)
+
+    def length(v):
+        fits = isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 86400
+        return v if fits else None
+
+    out = []
+    for s in songs[:MAX_SONGS]:
+        if not isinstance(s, dict) or not (text(s.get("artist")) and text(s.get("title")) and text(s.get("by"))):
+            continue
+        if not place(s.get("named")) or not place(s.get("place")) or not place(s.get("of")):
+            continue
+        ids = s.get("ids") if isinstance(s.get("ids"), dict) else {}
+        good = {"mbid": ids["mbid"]} if text(ids.get("mbid")) and MBID.fullmatch(ids["mbid"]) else {}
+        good |= {"isrc": ids["isrc"]} if text(ids.get("isrc")) else {}
+        out.append(
+            {k: s[k] for k in ("artist", "title", "by")}
+            | {k: s.get(k) for k in ("named", "place")}
+            | {"of": s.get("of") or 1, "album": s["album"] if text(s.get("album")) else None}
+            | {"length": length(s.get("length")), "ids": good}
+        )
+    return {
+        "interface": INTERFACE,
+        "matched": answer["matched"] if text(answer.get("matched")) else None,
+        "artists": [
+            {"name": a["name"], "hop": 2 if a.get("hop") == 2 else 1}
+            for a in artists[:1000]
+            if isinstance(a, dict) and text(a.get("name"))
+        ],
+        "songs": out,
+        "notes": [n for n in notes[:20] if text(n)],
+    }
 
 
 def checked(tool, answer, ref):

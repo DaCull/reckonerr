@@ -15,8 +15,8 @@ releases (0.x): there are no backported fixes.
 ## How reckonerr handles keys
 
 - reckonerr's API listens on no port until a key is made for it (`reckonerr keys`).
-  A key belongs to one listener and only reaches their things, or is an admin key. Only
-  a fingerprint of each is stored. It can read, and start a subscription's run within the
+  A key is for one service, and only reaches the things of the people it's for (or
+  everyone's). Only a fingerprint of each is stored. It can read, and start a subscription's run within the
   download limit; it can't change settings, approve anything or delete. It speaks plain
   HTTP, so keep it on a private network.
 - Give it trawlerr's **fetch key**, not the admin key: `reckonerr check-config`
@@ -33,7 +33,8 @@ releases (0.x): there are no backported fixes.
 
 What each user was offered, played, rated, starred and took out is kept in
 `reckonerr.db`, next to the config, until it's deleted with `reckonerr forget <user>`.
-It isn't sent anywhere. Anyone who can read that folder can read it.
+It isn't sent anywhere. (The radio does look up its starting song, by artist
+and title, at Deezer, YouTube Music, ListenBrainz and MusicBrainz.) Anyone who can read that folder can read it.
 
 Out of scope: problems in trawlerr, Navidrome or ListenBrainz themselves (report
 those to their projects).

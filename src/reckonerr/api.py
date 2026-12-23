@@ -2,8 +2,8 @@
 program. Every route but /health needs a key in the X-Api-Key header. It's for our own
 programs so far, and may still change.
 
-A listener's key sees and starts only that listener's things; anything else looks as if it
-didn't exist. An admin key sees everyone's, or one listener's with ?user=."""
+A key sees and starts things only for the people it's for; anything else looks as if it
+didn't exist. With ?user= the service names one of them."""
 
 import hashlib
 import json
@@ -48,16 +48,15 @@ def reactions(found):
 
 
 class Api:
-    """The answers, apart from HTTP. user: whose things to show (None: everyone's)."""
+    """The answers, apart from HTTP. who: whose things to show, a set of names."""
 
     def __init__(self, cfg, state, trawlerr, server_for, now=time.time):
         self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
         self.lock, self.started = threading.Lock(), {}
 
     # -- playlists ---------------------------------------------------------------
-    def _playlists(self, user):
-        users = {u.name for u in self.cfg.users}
-        return [p for p in self.state.playlists(user) if p["user"] in users]
+    def _playlists(self, who):
+        return [p for p in self.state.playlists() if p["user"] in who]
 
     def _playlist(self, p):
         user = self.cfg.user(p["user"])
@@ -70,25 +69,25 @@ class Api:
             "server_playlist_id": p["playlist_id"],
             "source": last.get("source_ref"),
             "subscription": next(
-                (i for i, sub, _ in self._subscriptions(p["user"]) if sub.source == last.get("source_ref")), None
+                (i for i, sub, _ in self._subscriptions({p["user"]}) if sub.source == last.get("source_ref")), None
             ),
             "updated": p["updated"],
             "read": p["read_at"],
             "keep_added": bool(self.cfg.keep_added(user, last.get("source_ref")) if own is None else own),
         }
 
-    def playlists(self, user):
-        return {"playlists": [self._playlist(p) for p in self._playlists(user)]}
+    def playlists(self, who):
+        return {"playlists": [self._playlist(p) for p in self._playlists(who)]}
 
-    def playlist(self, user, pid):
+    def playlist(self, who, pid):
         """One playlist: the songs reckonerr offers in it and why, and what's kept out."""
-        p = next((p for p in self._playlists(user) if public_id(p["user"], p["source_key"]) == pid), None)
+        p = next((p for p in self._playlists(who) if public_id(p["user"], p["source_key"]) == pid), None)
         if not p:
             raise Refused(404, "no such playlist")
-        memory, who = self.state.memory, (p["user"], p["source_key"])
-        shelf = {s["song_id"]: s["server_song_id"] for s in memory.shelf(*who)}
-        runs = memory.runs(*who, count=1)
-        run = self.run(user, runs[0]["id"]) if runs else {"id": None, "songs": []}
+        memory, which = self.state.memory, (p["user"], p["source_key"])
+        shelf = {s["song_id"]: s["server_song_id"] for s in memory.shelf(*which)}
+        runs = memory.runs(*which, count=1)
+        run = self.run(who, runs[0]["id"]) if runs else {"id": None, "songs": []}
         for s in run["songs"]:
             s["server_song_id"] = shelf.get(s["song"])
         return {
@@ -98,7 +97,7 @@ class Api:
             "left_out": [s for s in run["songs"] if s["status"] != "offered"],
             "added": [
                 {"song": s["song_id"], "artist": s["artist"], "title": s["title"], "server_song_id": sid, "at": s["at"]}
-                for s in memory.added_songs(*who)
+                for s in memory.added_songs(*which)
                 for sid in [s["server_song_id"]]
             ],
             "removed": [
@@ -121,15 +120,15 @@ class Api:
             "last_seen": r["last_seen"],
         }
 
-    def runs(self, user, playlist=None, before=None, count=20):
-        found = self.state.memory.runs_before(user, before)
+    def runs(self, who, playlist=None, before=None, count=20):
+        found = [r for r in self.state.memory.runs_before(before=before) if r["user"] in who]
         if playlist:
             found = [r for r in found if public_id(r["user"], r["source_key"]) == playlist]
         return {"runs": [{**self._run(r), "songs": r["songs"], "offered": r["offered"]} for r in found[:count]]}
 
-    def run(self, user, run_id):
+    def run(self, who, run_id):
         r = self.state.memory.run(run_id)
-        if not r or (user and r["user"] != user):
+        if not r or r["user"] not in who:
             raise Refused(404, "no such run")
         songs = [
             {
@@ -149,18 +148,18 @@ class Api:
         return {**self._run(r), "songs": songs}
 
     # -- subscriptions ---------------------------------------------------------------
-    def _subscriptions(self, user):
+    def _subscriptions(self, who):
         for sub in self.cfg.subscriptions:
             try:
                 owner, _ = self.cfg.user(sub.user or None), sub.interval_s
             except ValueError:  # check-config says so
                 continue
-            if user in (None, owner.name):
+            if owner.name in who:
                 yield public_id(owner.name, sub.source), sub, owner
 
-    def subscriptions(self, user):
+    def subscriptions(self, who):
         out = []
-        for sid, sub, owner in self._subscriptions(user):
+        for sid, sub, owner in self._subscriptions(who):
             key = subscriptions.key_of(sub, owner)
             last = self.state.last_sync(key) or {}
             due = [subscriptions.next_run(sub, last["last_run"]), last["retry_at"]] if last else []
@@ -180,9 +179,9 @@ class Api:
             )
         return {"subscriptions": out}
 
-    def sync(self, user, sid):
+    def sync(self, who, sid):
         """Start a subscription's run, held to the download limit, and don't wait for it."""
-        found = next(((sub, owner) for i, sub, owner in self._subscriptions(user) if i == sid), None)
+        found = next(((sub, owner) for i, sub, owner in self._subscriptions(who) if i == sid), None)
         if not found:
             raise Refused(404, "no such subscription")
         sub, owner = found
@@ -207,11 +206,11 @@ class Api:
             subscriptions.note_failure(self.state, sub, owner, e, self.now())
 
     # -- limits --------------------------------------------------------------------------
-    def limits(self, user):
+    def limits(self, who):
         """Automatic downloads used in the last 24 hours. limit: None means none."""
         out = []
         for u in self.cfg.users:
-            if user in (None, u.name):
+            if u.name in who:
                 used, oldest = self.state.downloads_used(u.name, self.now() - DAY_S)
                 limit = self.cfg.downloads_per_day(u)
                 full = limit and used >= limit
@@ -228,32 +227,41 @@ def _number(query, name, default, most=2**53):
     return int(text)
 
 
+def may_see(api, rec):
+    """The people a key is for, as far as they're still in the config."""
+    names = {u.name for u in api.cfg.users}
+    return names if rec["people"] is None else names & set(rec["people"])
+
+
 def answer(api, rec, method, path, query):
     """(status, answer) for a request with a good key."""
-    names = {u.name for u in api.cfg.users}
-    user, asked = rec["user"], query.get("user")
+    who = may_see(api, rec)
+    asked = query.get("user")
     if asked is not None:
-        if user and asked != user:
-            raise Refused(403, f"this key is {user}'s")
-        if asked not in names:
-            raise Refused(404, "no such user")
-        user = asked
+        if asked not in who:  # and not whether there is one: a key learns no other names
+            raise Refused(403, "this key isn't for that user")
+        who = {asked}
     if method == "POST":
         if m := re.fullmatch(r"/api/v1/subscriptions/([0-9a-f]{12})/sync", path):
-            return 202, api.sync(user, m.group(1))
+            return 202, api.sync(who, m.group(1))
         raise Refused(404, "not found")
     if path == "/api/v1/me":
-        return 200, {"name": rec["name"], "user": rec["user"], "admin": rec["user"] is None}
+        return 200, {
+            "name": rec["name"],
+            "users": sorted(who),
+            "everyone": rec["people"] is None,
+            "manage": rec["manage"],
+        }
     if path == "/api/v1/runs":
         count = _number(query, "count", 20, MAX_RUNS)
-        return 200, api.runs(user, query.get("playlist"), _number(query, "before", None), count)
+        return 200, api.runs(who, query.get("playlist"), _number(query, "before", None), count)
     for name in ("playlists", "subscriptions", "limits"):
         if path == f"/api/v1/{name}":
-            return 200, getattr(api, name)(user)
+            return 200, getattr(api, name)(who)
     if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})", path):
-        return 200, api.playlist(user, m.group(1))
+        return 200, api.playlist(who, m.group(1))
     if m := re.fullmatch(r"/api/v1/runs/([0-9]{1,15})", path):
-        return 200, api.run(user, int(m.group(1)))
+        return 200, api.run(who, int(m.group(1)))
     raise Refused(404, "not found")
 
 
@@ -297,7 +305,7 @@ def make_handler(api, keys):
                 if self.command == "GET" and path == "/api/v1/health":
                     return self._send(200, {"status": "ok", "version": __version__})
                 rec = keys.check(self.headers.get("X-Api-Key"))
-                if not rec or (rec["user"] and rec["user"] not in {u.name for u in api.cfg.users}):
+                if not rec or not may_see(api, rec):
                     raise Refused(401, "missing or wrong API key (X-Api-Key)")
                 query = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query, keep_blank_values=True).items()}
                 return self._send(*answer(api, rec, self.command, path, query))

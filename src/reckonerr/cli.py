@@ -1,20 +1,23 @@
 """Command line: reckonerr import plan|apply|run|review|show, sync,
-subscriptions, limits, playlists, keep-added, keys,
+subscriptions, limits, playlists, keep-added, radio, keys,
 history, removed, restore, forget, check-config, serve."""
 
 import argparse
 import builtins
 import contextlib
+import dataclasses
 import glob
+import itertools
 import json
 import logging
+import random
 import signal
 import sqlite3
 import sys
 import threading
 import time
 
-from . import __version__, api, config, fetching, importer, servers, subscriptions, tools
+from . import __version__, api, config, fetching, importer, radio, servers, subscriptions, tools
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
@@ -419,15 +422,16 @@ def cmd_restore(ctx, args):
 
 
 def cmd_keys(ctx, args):
-    """The API's keys: one per program that uses it."""
+    """The API's keys: one per service that uses it."""
     keys = Keys(ctx.state)
     if args.add:
-        if bool(args.user) == args.admin:
-            sys.exit("say whose key it is: --user NAME, or --admin for one that acts for everyone")
-        if args.user:
-            ctx.cfg.user(args.user)  # or a ValueError: no such user
-        key = keys.create(args.add, args.user)
-        print(f"key {args.add!r} for {args.user or 'everyone (admin)'}. It's shown only this once:\n\n{key}\n")
+        if bool(args.user) == args.everyone:
+            sys.exit("say who the service may act for: --user NAME (more than once for several), or --everyone")
+        for name in args.user or []:
+            ctx.cfg.user(name)  # or a ValueError: no such user
+        key = keys.create(args.add, args.user, args.manage)
+        whom = " and ".join(args.user) if args.user else "everyone"
+        print(f"key {args.add!r}, for {whom}. It's shown only this once:\n\n{key}\n")
         if not ctx.cfg.server.port:
             print("the API is turned off ([server] port = 0)")
         return
@@ -439,9 +443,102 @@ def cmd_keys(ctx, args):
     rows = keys.list()
     for k in rows:
         used = f"last used {_when(k['last_used'])}" if k["last_used"] else "never used"
-        print(f"{k['name']}: {k['user'] or 'admin'}, made {_when(k['created'])}, {used}")
+        may = "use and manage" if k["manage"] else "use"
+        print(
+            f"{k['name']}: for {', '.join(k['people'] or ['everyone'])}, may {may}, made {_when(k['created'])}, {used}"
+        )
     if not rows:
-        print("no keys, so the API doesn't listen. Make one: reckonerr keys --add NAME --user USER")
+        print("no keys, so the API doesn't listen. Make one: reckonerr keys --add NAME --everyone (or --user USER)")
+
+
+def _radio_settings(ctx, args):
+    settings = dataclasses.replace(ctx.cfg.radio)
+    given = [(k, getattr(args, k)) for k in ("new", "distance", "length") if getattr(args, k) is not None]
+    for text in args.set or []:
+        name, eq, value = text.partition("=")
+        if not eq:
+            raise ValueError(f"--set takes name=value (not {text!r})")
+        given.append((name.strip().replace("-", "_"), value))
+    for name, value in given:
+        setattr(settings, name, radio.setting(name, value))
+    return settings
+
+
+def _radio_line(n, s, p, home, explain):
+    owned = "*" if s.owned else " "
+    print(f"{owned}{n:>3}. {s.artist} - {s.title}")
+    print(f"        {radio.why(s, p.artists[s.by], home)}")
+    if explain:
+        parts = ", ".join(f"{k} {v}" for k, v in s.parts.items())
+        print(f"        score {s.score:.3f} ({parts}{', offered lately' if s.recent else ''})")
+
+
+def cmd_radio(ctx, args):
+    """What the radio would play from a starting song. Nothing is downloaded or changed."""
+    user = ctx.cfg.user(args.user)
+    settings = _radio_settings(ctx, args)
+    tries = [("", settings)]
+    if args.compare:
+        name, eq, values = args.compare.partition("=")
+        name = name.strip().replace("-", "_")
+        if not eq:
+            raise ValueError("--compare takes name=value,value,...")
+        tries = [(f"{name} = {v.strip()}", dataclasses.replace(settings, **{name: radio.setting(name, v.strip())}))
+                 for v in values.split(",")]  # fmt: skip
+    seed = random.randrange(10**6) if args.seed is None else args.seed
+    maker = radio.Radio(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server(user), user=user)
+    runs, said = [], set()
+    for label, one in tries:
+        print(f"asking around{' (' + label + ')' if label else ''}...", file=sys.stderr)
+        p = maker.prepare(args.start, one, fresh=args.fresh and not runs)
+        for note in p.notes:
+            if note not in said:
+                said.add(note)
+                print(f"note: {note}")
+        songs, notes = radio.play(p, one, seed)
+        runs.append((label, one, p, songs, notes))
+    if args.json:
+        return print(json.dumps([_radio_json(r, seed) for r in runs], indent=2))
+    for label, _, p, songs, notes in runs:
+        home = radio.artist_key(p.start.artist)
+        if args.artists:
+            print(f"\nartists{', ' + label if label else ''}, closest first:")
+            for a in sorted(p.artists.values(), key=lambda a: a.far)[: args.artists]:
+                places = ", ".join(f"{radio.SAID[s]} {n + 1}" for s, n in sorted(a.places.items()))
+                print(f"  {a.fit:.2f}  {a.name}  ({places or 'the start'}{'; further on' if a.hop > 1 else ''})")
+        print(f"\n{label + ': ' if label else ''}radio for {p.start.artist} - {p.start.title}  (* you own it)")
+        start = "*" if p.start_id else " "
+        print(f"{start}  1. {p.start.artist} - {p.start.title}\n        the starting song")
+        for n, s in enumerate(songs, 2):
+            _radio_line(n, s, p, home, args.explain)
+        new = sum(not s.owned for s in songs) + (not p.start_id)
+        print(f"{len(songs) + 1} songs, {new} new to you, by {len({s.by for s in songs} | {home})} artists")
+        for note in notes:
+            print(f"note: {note}")
+    if len(runs) > 1:
+        print("\nin common with the one before:")
+        for (_, _, _, before, _), (label, _, _, songs, _) in itertools.pairwise(runs):
+            old = {(s.by, s.title) for s in before}
+            print(f"  {label}: {sum((s.by, s.title) in old for s in songs)} of {len(songs)} songs")
+    print(f"\nthis is a preview. The same again: --seed {seed}")
+    return None
+
+
+def _radio_json(run, seed):
+    label, settings, p, songs, notes = run
+    home = radio.artist_key(p.start.artist)
+    return {
+        "label": label or None,
+        "seed": seed,
+        "settings": dataclasses.asdict(settings),
+        "start": {"artist": p.start.artist, "title": p.start.title, "server_song_id": p.start_id},
+        "songs": [
+            {"artist": s.artist, "title": s.title, "album": s.album, "length": s.length, "ids": s.ids,
+             "server_song_id": (s.owned or {}).get("server_song_id"), "score": round(s.score, 4), "parts": s.parts,
+             "reason": radio.why(s, p.artists[s.by], home)} for s in songs
+        ],
+        "notes": p.notes + notes,
+    }  # fmt: skip
 
 
 def cmd_forget(ctx, args):
@@ -526,10 +623,25 @@ def main(argv=None):
     p = sub.add_parser("restore", help="let a removed song come back")
     p.add_argument("number", type=int, help="its number in `reckonerr removed`")
     p.set_defaults(fn=cmd_restore)
+    p = sub.add_parser("radio", help="preview a playlist from one starting song; downloads nothing")
+    p.add_argument("start", help='the starting song: "Artist - Title"')
+    p.add_argument("--user", help="whose library and taste (default: the only user)")
+    p.add_argument("--new", help="local, mixed, new, ignore (default), or the share of new songs, 0-100")
+    p.add_argument("--distance", help="how far from the starting artist, 0-100 (default 10)")
+    p.add_argument("--length", help="how many songs (default 25)")
+    p.add_argument("--set", action="append", metavar="NAME=VALUE", help="any other knob; see the README")
+    p.add_argument("--compare", metavar="NAME=A,B,C", help="one preview for each value of a knob, with the same luck")
+    p.add_argument("--artists", type=int, metavar="N", help="also show the N closest artists and their scores")
+    p.add_argument("--explain", action="store_true", help="show each song's scores")
+    p.add_argument("--seed", type=int, help="repeat a run's luck")
+    p.add_argument("--fresh", action="store_true", help="ask the services again (else their answers last 6 hours)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_radio)
     p = sub.add_parser("keys", help="list, add or revoke keys for reckonerr's API")
     p.add_argument("--add", metavar="NAME", help="make a key; it's shown once")
-    p.add_argument("--user", help="with --add: the listener it belongs to")
-    p.add_argument("--admin", action="store_true", help="with --add: a key that acts for everyone")
+    p.add_argument("--user", action="append", help="with --add: someone the service may act for")
+    p.add_argument("--everyone", action="store_true", help="with --add: it may act for everyone")
+    p.add_argument("--manage", action="store_true", help="with --add: it may change settings too, once the API can")
     p.add_argument("--revoke", metavar="NAME")
     p.set_defaults(fn=cmd_keys)
     p = sub.add_parser("forget", help="delete what's remembered about one listener")

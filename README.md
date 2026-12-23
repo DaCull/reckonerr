@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.11, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.12, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -189,17 +189,68 @@ more than half of a playlist gone at once (over five songs).
 "Played" means the play count went up while the song was in the playlist; it may have been
 played from somewhere else. Skips can't be seen this way.
 
+## Radio (preview)
+
+What a playlist grown from one starting song would be. For now it only shows its picks:
+nothing is downloaded, and no playlist is made.
+
+```sh
+reckonerr radio "Scott Joplin - Maple Leaf Rag"
+reckonerr radio "Scott Joplin - Maple Leaf Rag" --new mixed --distance 30 --length 40
+reckonerr radio "Scott Joplin - Maple Leaf Rag" --compare distance=0,25,50,75,100
+reckonerr radio "Scott Joplin - Maple Leaf Rag" --artists 20 --explain
+```
+
+It asks Deezer, YouTube Music and ListenBrainz which artists go with the starting one and
+which songs they'd play next, and carries on with whichever answer. Artists that several
+of them relate, and closely, score higher. Each song then gets a score from a few signals,
+and songs are drawn at random with the better ones more likely. `--seed` repeats a run's
+luck, so that only what you change is different; `--compare` does that for you. The
+services' answers are kept for six hours, so trying settings is quick (`--fresh` asks
+again), and then deleted.
+
+How well a song fits never depends on whether you own it. `--new` is a quota on top:
+`ignore` (the default) doesn't look at the library at all, `local` is only songs you own,
+`new` only songs you don't, `mixed` half and half, and a number is the share of new ones.
+
+Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for one run with
+`--set name=value`, or for all in `[radio]`. A weight of 0 turns a signal off.
+
+| Knob | Default | What it does |
+| --- | --- | --- |
+| `length` | 25 | songs, with the starting one |
+| `new` | `ignore` | the share of songs you don't own |
+| `distance` | 10 | how far from the starting artist it may go; from 60 on also to related artists' own related artists |
+| `per_artist`, `per_start_artist` | 2, 3 | songs per artist at most; the same for the starting artist |
+| `familiarity` | 60 | 0: an artist's lesser known songs, 100: their best known |
+| `randomness` | 30 | 0: always the best scores |
+| `agreement` | 50 | how much more an artist counts that several services relate |
+| `weight_named` | 100 | a service would play this very song next |
+| `weight_familiarity` | 60 | how much `familiarity` matters |
+| `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
+| `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |
+| `weight_deezer`, `weight_youtube`, `weight_listenbrainz` | 100 | how much each service counts; 0: it isn't asked |
+
+The defaults are first guesses, and what a number means may still be adjusted. YouTube
+Music has no official way to be asked; the radio uses
+[ytmusicapi](https://github.com/sigma67/ytmusicapi), reckonerr's only (and optional)
+dependency: `pip install 'reckonerr[youtube]'`. The container has it.
+
 ## API
 
 For a web page, a player or another program. It listens on port 7980 once there's a key,
 and not before. It's meant for our own programs so far, and may still change.
 
 ```sh
-reckonerr keys --add player --user me    # sees and starts only what's theirs
-reckonerr keys --add dashboard --admin   # everyone's; ?user= picks one
+reckonerr keys --add "web page" --everyone    # one service for all users
+reckonerr keys --add script --user me         # only for these people (--user more than once)
 reckonerr keys                           # the keys, and when each was last used
 reckonerr keys --revoke player
 ```
+
+A key is for a service. The service says whom it's asking for with `?user=`, and is
+trusted to know who is signed in; without it, it sees everything it may see. `--manage`
+is for services that will change settings, once the API can.
 
 Send the key as `X-Api-Key`. Paths are under `/api/v1`, answers are JSON, times are
 seconds since 1970, and an error is `{"error": "..."}`.
@@ -207,7 +258,7 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | Request | Answer |
 | --- | --- |
 | `GET /health` | whether it's running, and its version (needs no key) |
-| `GET /me` | whose key this is |
+| `GET /me` | whom this key may act for |
 | `GET /playlists`, `GET /playlists/<id>` | the playlists; one with its songs, why each is there, what's left out, added and removed |
 | `GET /runs`, `GET /runs/<id>` | past runs, newest first (`?playlist=`, `?count=` up to 100, `?before=<id>`); one song by song |
 | `GET /subscriptions` | schedules, the last result, the next run |
@@ -251,8 +302,8 @@ docker exec reckonerr reckonerr import plan /config/imports/Road\ Trip.csv
 ```
 
 Configuration: [config.example.toml](config.example.toml), at
-`/config/reckonerr.toml` (keep it `chmod 600`). No dependencies beyond Python's
-standard library. Set the container's time zone (`TZ=America/Phoenix`, say, under
+`/config/reckonerr.toml` (keep it `chmod 600`). Apart from the radio's optional
+YouTube Music source, it needs only Python's standard library. Set the container's time zone (`TZ=America/Phoenix`, say, under
 `environment:` in compose) so times in reckonerr's output, like "answer by 14:03",
 are local. reckonerr keeps the newest `[state] keep_plans` (10) plans for each user
 and source; the newest applied one always stays.

@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reckonerr"
-version = "0.11.0"
+version = "0.12.0"
 description = "Playlist bots for trawlerr and Navidrome"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
+
+[project.optional-dependencies]
+youtube = ["ytmusicapi>=1.12,<2"]  # the radio's YouTube Music source
 
 [project.scripts]
 reckonerr = "reckonerr.cli:main"

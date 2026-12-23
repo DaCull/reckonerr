@@ -1,0 +1,519 @@
+"""The radio: what the services are asked, and what each knob does."""
+
+import json
+import statistics
+import sys
+import types
+from types import SimpleNamespace
+
+import pytest
+
+from reckonerr import cli, config, gather, radio, tools
+from reckonerr.gather import NotFound, artist_key, credited, is_it, title_key
+from reckonerr.sources import Entry
+from reckonerr.state import State
+
+START = "Example Band - Night Drive"
+M = "aaaaaaaa-0000-0000-0000-0000000000{:02d}"
+
+
+# -- names -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [
+        ("Night Drive (feat. Someone)", "Night Drive", True),
+        ("Night Drive - 2011 Remaster", "night drive", True),
+        ("Night Drive (Remastered)", "Night Drive ft. Someone", True),
+        ("Night Drive (Live)", "Night Drive", False),
+        ("Night Drive (Example Remix)", "Night Drive", False),
+        ("Night Drive - Live at Home", "Night Drive", False),
+        ("(I Can't Get) No Example", "No Example", False),
+        ("Übermut", "Ubermut", True),
+        ("夜", "昼", False),
+    ],
+)
+def test_titles(one, other, same):
+    assert (title_key(one) == title_key(other)) is same
+
+
+def test_credits():
+    assert credited("The Example Band & Someone feat. Third") >= {"example band", "someone", "third"}
+    assert artist_key("The The") == "the" and artist_key("The Example Band") == artist_key("Example Band")
+    assert is_it("Example Band", "Night Drive", "Example Band, Someone", "Night Drive (feat. Someone)")
+    assert not is_it("Example Band", "Night Drive", "Example Band", "Night Drive (Live)")
+    assert radio.version_of("Live Forever") == set() and radio.version_of("X (Live at Y)") == {"live"}
+
+
+# -- the gatherers, against answers shaped like the real ones --------------------------------------
+
+
+class Web:
+    """Deezer and ListenBrainz: a town of artists, each related to the next ones."""
+
+    def __init__(self, monkeypatch):
+        self.asked, self.broken = [], {}
+        monkeypatch.setattr(gather, "http_json", self)
+        monkeypatch.setattr(gather, "PAUSE_S", dict.fromkeys(gather.PAUSE_S, 0) | {"labs": 0})
+        monkeypatch.setattr(gather, "_last", {})
+        monkeypatch.setattr(gather.time, "sleep", lambda s: None)
+
+    def __call__(self, method, url, *, params=None, body=None, headers=None, timeout=None):
+        self.asked.append((url, params, headers))
+        for part, what in self.broken.items():
+            if part in url:
+                if isinstance(what, Exception):
+                    raise what
+                return what
+        if "deezer" in url:
+            return self.deezer(url.removeprefix(gather.DEEZER + "/"), params)
+        if "musicbrainz.org" in url:
+            return {"artists": [{"id": M.format(0), "name": "Example Band"}]}
+        if "lb-radio" in url:
+            first = {"easy": 1, "medium": 13, "hard": 25}[params["mode"]]
+            who = [0, *range(first, first + 12)]
+            return {M.format(n): [{"recording_mbid": M.format(n)[:-4] + f"{n:02d}{i:02d}"[-4:], "similar_artist_name":
+                    self.name(n), "total_listen_count": 100 - i} for i in range(3)] for n in who}  # fmt: skip
+        if url.endswith("/metadata/recording/"):
+            return {m: {"recording": {"name": f"Song {m[-2:]}", "length": 200_000}, "artist": {
+                "name": self.name(int(m[-4:-2])),
+                "artists": [{"artist_mbid": M.format(0), "name": "Example Band"}]}}
+                    for m in body["recording_mbids"]}  # fmt: skip
+        raise AssertionError(url)
+
+    @staticmethod
+    def name(n):
+        return "Example Band" if n == 0 else f"Artist {n:02d}"
+
+    def deezer(self, path, q):
+        def artist(n):
+            return {"id": n, "name": self.name(n)}
+
+        if path == "search":
+            other = {"title": "Night Drive (Live)", "artist": artist(0)}
+            return {"data": [other, {"title": "Night Drive", "artist": artist(0)}]}
+        if path == "search/artist":
+            return {"data": [artist(3), artist(0)]}
+        _, n, what = path.split("/")
+        n = int(n)
+        if what == "related":
+            return {"data": [artist(i) for i in range(n + 1, n + 1 + q["limit"])]}
+        return {"data": [{"title": f"Song {i:02d}", "artist": artist(n), "duration": 200, "album": {"title": "A"}}
+                         for i in range(q["limit"])]}  # fmt: skip
+
+
+@pytest.fixture
+def web(monkeypatch):
+    return Web(monkeypatch)
+
+
+def asked(depth=1, **kw):
+    return {"interface": 1, "artist": "Example Band", "title": "Night Drive", "mbid": None, "depth": depth,
+            "listenbrainz_url": "https://lb", "listenbrainz_token": "", **kw}  # fmt: skip
+
+
+def test_deezer(web):
+    a = gather.deezer(asked())
+    assert a["matched"] == "Example Band - Night Drive" and a["notes"] == []
+    assert [x["name"] for x in a["artists"][:2]] == ["Artist 01", "Artist 02"] and len(a["artists"]) == 20
+    assert len(a["songs"]) == 21 * gather.KNOWN and a["songs"][0]["place"] == 0 and a["songs"][0]["named"] is None
+    far = gather.deezer(asked(2))
+    assert {x["hop"] for x in far["artists"]} == {1, 2} and len(far["artists"]) == 25
+
+
+def test_deezer_with_a_song_it_doesnt_have(web):
+    a = gather.deezer(asked(title="Unknown"))
+    assert a["matched"] == "Example Band (the artist only)" and a["artists"]
+    with pytest.raises(NotFound):
+        gather.deezer(asked(artist="Nobody"))
+
+
+def test_deezer_too_busy_or_half_broken(web):
+    web.broken["deezer"] = {"error": {"code": 4, "message": "Quota limit exceeded"}}  # said with a 200
+    with pytest.raises(ValueError, match="Quota"):
+        gather.deezer(asked())
+    assert len(web.asked) == 3
+    web.broken = {"/top": OSError("x")}
+    web.asked.clear()
+    a = gather.deezer(asked())
+    assert a["songs"] == [] and "21 artists' songs" in a["notes"][0]
+    assert sum("/top" in u for u, _, _ in web.asked) == gather.BROKEN  # it isn't pestered on
+
+
+def test_listenbrainz(web):
+    a = gather.listenbrainz(asked(listenbrainz_token="tok"))
+    assert [x["name"] for x in a["artists"]] == [f"Artist {n:02d}" for n in range(1, 25)]
+    assert a["songs"][0]["length"] == 200 and a["songs"][0]["ids"]["mbid"]
+    assert any("musicbrainz.org" in u for u, _, _ in web.asked)
+    assert all((h or {}).get("Authorization") == "Token tok" for u, _, h in web.asked if u.startswith("https://lb"))
+    assert not any((h or {}).get("Authorization") for u, _, h in web.asked if "musicbrainz" in u)
+    web.asked.clear()
+    gather.listenbrainz(asked(mbid=M.format(0)))  # with the song's ID, MusicBrainz isn't needed
+    assert not any("musicbrainz.org" in u for u, _, _ in web.asked)
+    assert {x["hop"] for x in gather.listenbrainz(asked(2))["artists"]} == {1, 2}
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    class YTMusic:
+        hits = [{"videoId": "v0", "title": "Night Drive", "artists": [{"name": "Example Band", "id": "c0"}]}]  # noqa: RUF012
+        page = {  # noqa: RUF012
+            "related": {"results": [{"title": "Artist 01"}, {"title": "Artist 40"}]},
+            "songs": {"results": [{"title": "Night Drive", "artists": [{"name": "Example Band"}]}]},
+        }
+
+        def search(self, q, filter, limit):  # noqa: A002
+            return self.hits if filter == "songs" else []
+
+        def get_watch_playlist(self, videoId, radio, limit):  # noqa: N803
+            rows = [
+                ("Example Band", "Night Drive", "v0"),
+                ("Artist 05", "Song 01", "v1"),
+                ("Artist 02", "Song 02", "v2"),
+            ]
+            return {"tracks": [{"title": t, "videoId": v, "length": "3:20", "artists": [{"name": a}, {"name": "Guest"}],
+                                "album": None} for a, t, v in rows] + [{"title": None, "artists": None}]}  # fmt: skip
+
+        def get_artist(self, channel):
+            if isinstance(self.page, Exception):
+                raise self.page
+            return self.page
+
+    monkeypatch.setitem(sys.modules, "ytmusicapi", types.SimpleNamespace(YTMusic=YTMusic))
+    return YTMusic
+
+
+def test_youtube(youtube):
+    a = gather.youtube(asked())
+    assert [x["name"] for x in a["artists"]] == ["Artist 01", "Artist 05", "Artist 40", "Artist 02"]
+    s = a["songs"][0]
+    assert (s["artist"], s["by"], s["title"], s["length"], s["named"]) == (
+        "Artist 05, Guest",
+        "Artist 05",
+        "Song 01",
+        200,
+        1,
+    )
+    youtube.page = KeyError("changed again")
+    a = gather.youtube(asked())
+    assert len(a["artists"]) == 2 and "KeyError" in a["notes"][0]
+    youtube.hits = []
+    with pytest.raises(NotFound):
+        gather.youtube(asked())
+
+
+def test_without_the_youtube_library(monkeypatch):
+    monkeypatch.setitem(sys.modules, "ytmusicapi", None)
+    with pytest.raises(RuntimeError, match="isn't installed"):
+        gather.youtube(asked())
+
+
+def test_a_gatherers_odd_songs_are_left_out():
+    good = gather.song("A", "T")
+    bad = [None, {}, good | {"title": 5}, good | {"by": " "}, good | {"named": "1"}, good | {"place": -1}]
+    a = {"interface": 1, "matched": 5, "artists": [{"name": "A", "hop": 9}, {"name": None}, 3], "songs": [*bad, good],
+         "notes": ["x", 5]}  # fmt: skip
+    got = tools.checked_gathering(tools.GATHERERS["deezer"], a)
+    assert len(got["songs"]) == 1 and got["artists"] == [{"name": "A", "hop": 1}] and got["notes"] == ["x"]
+    assert got["songs"][0]["ids"] == {} and got["matched"] is None
+    for broken in (None, [], {}, {**a, "interface": 2}, {**a, "songs": None}, {**a, "notes": object()}):
+        with pytest.raises(ValueError, match="can't be used"):
+            tools.checked_gathering(tools.GATHERERS["deezer"], broken)
+
+
+# -- the engine ------------------------------------------------------------------------------------
+
+
+def town(owned=()):
+    """Thirty artists, 01 the closest; Deezer knows them all, YouTube Music every other one."""
+    names = [f"Artist {n:02d}" for n in range(1, 31)]
+    deezer = gather.answer("x", [{"name": n, "hop": 1} for n in names], [
+        gather.song(n, f"Song {n[-2:]}-{i:02d}", place=i, of=20)
+        for n in ["Example Band", *names] for i in range(20)])  # fmt: skip
+    youtube = gather.answer("x", [{"name": n, "hop": 1} for n in names[::2]], [
+        gather.song(n, f"Song {n[-2:]}-03", named=i) for i, n in enumerate(names[::2])])  # fmt: skip
+    artists, songs = radio.pool(Entry(1, "Example Band", "Night Drive"), {"deezer": deezer, "youtube": youtube})
+    for key, s in songs.items():
+        if key[0] in owned:
+            s.owned = {"server_song_id": s.title, "rating": 0, "starred": 0, "plays": 0}
+    return radio.Prepared(Entry(1, "Example Band", "Night Drive"), None, artists, songs, ["deezer", "youtube"], [])
+
+
+def play(p=None, seed=1, **knobs):
+    p = p or town()
+    songs, notes = radio.play(p, radio.Settings(**knobs), seed)
+    return p, songs, notes
+
+
+def mean(what, seeds=range(12), prepared=town, **knobs):
+    values = []
+    for seed in seeds:
+        p, songs, _ = play(prepared(), seed, **knobs)
+        values += [what(p, s) for s in songs]
+    return statistics.mean(values)
+
+
+def far(p, s):
+    return p.artists[s.by].far
+
+
+def rising(values, least):
+    assert all(b - a > least for a, b in zip(values, values[1:], strict=False)), values
+
+
+def test_a_plain_run():
+    _, songs, notes = play()
+    assert len(songs) == 24 and notes == []
+    count = {}
+    for s in songs:
+        count[s.by] = count.get(s.by, 0) + 1
+    assert count.pop("example band", 0) <= 2 and max(count.values()) <= 2  # the starting song is the third
+    assert len({(s.by, s.title) for s in songs}) == 24
+    for a, b in zip(songs, songs[1:], strict=False):
+        assert a.by != b.by
+
+
+def test_the_same_luck_gives_the_same_songs():
+    def titles(p, seed):
+        return [s.title for s in play(p, seed)[1]]
+
+    assert titles(town(), 5) == titles(town(), 5) != titles(town(), 6)
+    shuffled = town()
+    shuffled.songs = dict(reversed(shuffled.songs.items()))
+    assert titles(shuffled, 5) == titles(town(), 5)
+    again = town()
+    play(again, 9, distance=90)  # one preparation can be played over and over
+    assert titles(again, 5) == titles(town(), 5)
+
+
+def test_each_knob_does_what_it_says():
+    rising([mean(far, distance=d) for d in (0, 20, 40, 65, 100)], 0.03)
+    rising([mean(lambda p, s: s.known, familiarity=f) for f in (0, 50, 100)], 0.1)
+    rising([mean(lambda p, s: bool(s.named), weight_named=w, distance=100) for w in (0, 100)], 0.05)
+    rising([mean(lambda p, s: len(p.artists[s.by].places) == 2, agreement=a, distance=20) for a in (0, 100)], 0.05)
+    rising([-mean(lambda p, s: s.score, randomness=r) for r in (0, 50, 100)], 0.005)
+    rising([mean(lambda p, s: bool(p.artists[s.by].places.get("youtube") is not None), weight_deezer=w, distance=30,
+                 per_start_artist=1) for w in (100, 0)], 0.1)  # fmt: skip
+
+
+def test_without_luck_the_best_are_taken():
+    runs = {tuple(s.title for s in play(seed=n, randomness=0)[1]) for n in range(5)}
+    assert len(runs) == 1
+
+
+def test_no_signal_at_all_still_plays():
+    _, songs, _ = play(weight_named=0, weight_familiarity=0, weight_taste=0, new=50)
+    assert len(songs) == 24
+
+
+def test_ignoring_the_library_means_that():
+    plain = [s.title for s in play()[1]]
+    p = town(owned=[f"artist {n:02d}" for n in range(1, 31, 3)])
+    for s in p.songs.values():
+        if s.owned:
+            s.owned.update(rating=1, plays=50)
+    assert [s.title for s in play(p)[1]] == plain
+
+
+def test_the_quota_of_new_songs():
+    owned = [f"artist {n:02d}" for n in range(1, 31, 2)]
+    for new, count in ((0, 0), (25, 6), (50, 12), (100, 24)):
+        _, songs, notes = play(town(owned), new=new, distance=60)
+        assert (sum(not s.owned for s in songs), len(songs), notes) == (count, 24, [])
+
+
+def test_too_few_of_one_kind():
+    few = ["artist 02"]
+    _, songs, notes = play(town(few), new=0)
+    assert len(songs) == 2 and "3 of 25 songs" in notes[0]  # shorter, never filled with what isn't owned
+    _, songs, notes = play(town(few), new=50)
+    assert len(songs) == 24 and "only 2 owned songs fit" in notes[0]
+    everything = [a for a in town().artists]
+    _, songs, notes = play(town(everything), new=100)
+    assert songs == [] and "1 of 25" in notes[0]
+
+
+def test_taste_and_repeats():
+    def rated(rating):
+        def make():
+            p = town([f"artist {n:02d}" for n in range(1, 31)])
+            for s in p.songs.values():
+                if s.owned and s.title.endswith("-05"):
+                    s.owned["rating"] = rating
+            return p
+
+        return make
+
+    def special(p, s):
+        return s.title.endswith("-05")
+
+    loved, plain, hated = (mean(special, prepared=rated(r), new=0, distance=50) for r in (5, 0, 1))
+    assert loved > plain + 0.03 and plain >= hated
+
+    def lately():
+        p = town()
+        for s in p.songs.values():
+            s.recent = s.title.endswith(("0", "1", "2", "3", "4"))
+        return p
+
+    shares = [mean(lambda p, s: s.recent, prepared=lately, avoid_repeats=a) for a in (100, 50, 0)]
+    assert shares[0] == 0
+    rising(shares, 0.05)
+
+
+def test_what_never_gets_in():
+    a = gather.answer("x", [{"name": "Artist 01", "hop": 1}], [
+        gather.song("Artist 01", "Fine", place=0, of=5), gather.song("Artist 01", "Fine (Remastered 2011)", named=2),
+        gather.song("Artist 01", "Fine (Live)", place=1, of=5), gather.song("Artist 01", "Other (Karaoke)", named=1),
+        gather.song("Example Band", "Night Drive - Remaster", place=0, of=5),
+        gather.song("Unlisted", "X", place=0, of=1),
+        gather.song("Artist 01", "???", place=3, of=5)])  # fmt: skip
+    _, songs = radio.pool(Entry(1, "Example Band", "Night Drive"), {"deezer": a})
+    assert [s.title for s in songs.values()] == ["Fine"]
+    (s,) = songs.values()
+    assert s.named == {"deezer": 2} and s.known == 1.0  # both mentions are one song
+    _, songs = radio.pool(Entry(1, "Example Band", "Night Drive (Live)"), {"deezer": a})
+    assert any("(Live)" in s.title for s in songs.values())  # wanted, when the start is one
+
+
+def test_a_start_by_two_artists():
+    a = gather.answer("x", [{"name": "Second", "hop": 1}, {"name": "Artist 01", "hop": 1}], [
+        gather.song("Second", "Own Song", place=0, of=2), gather.song("Artist 01", "Song", place=0, of=2)])  # fmt: skip
+    artists, songs = radio.pool(Entry(1, "First & Second", "Night Drive"), {"deezer": a})
+    assert set(artists) == {"first and second", "artist 01"}
+    assert ("first and second", "own song") in songs
+
+
+def test_settings_are_checked(tmp_path):
+    assert radio.setting("new", "ignore") is None and radio.setting("new", "Mixed") == 50
+    assert radio.setting("new", "70") == 70 and radio.setting("length", 3) == 3
+    for name, value in (("new", "some"), ("new", 101), ("distance", "-1"), ("distance", True), ("length", 0),
+                        ("distance", "²"), ("distance", 1.5), ("nonsense", 1), ("__class__", 1)):  # fmt: skip
+        with pytest.raises(ValueError, match="radio"):
+            radio.setting(name, value)
+    (tmp_path / "c.toml").write_text('[radio]\nnew = "mixed"\ndistance = 30\n')
+    cfg = config.load(str(tmp_path / "c.toml"))
+    assert (cfg.radio.new, cfg.radio.distance, cfg.radio.length) == (50, 30, 25)
+    (tmp_path / "c.toml").write_text("[radio]\ndistance = 300\n")
+    with pytest.raises(ValueError, match="distance"):
+        config.load(str(tmp_path / "c.toml"))
+
+
+# -- all of it -------------------------------------------------------------------------------------
+
+
+class Library:
+    def __init__(self, *owned):
+        self.owned, self.down = owned, None
+
+    def songs_by(self, artist):
+        if self.down:
+            raise self.down
+        return [{"server_song_id": f"nd-{t}", "artist": a, "title": t, "album": "A", "length": 200, "mbid": None,
+                 "plays": 0, "rating": 5, "starred": 0}
+                for a, t in self.owned if credited(a) & credited(artist)]  # fmt: skip
+
+
+@pytest.fixture
+def ctx(tmp_path, monkeypatch, web, youtube):
+    (tmp_path / "c.toml").write_text(f'[state]\ndatabase = "{tmp_path}/s.db"\n[[users]]\nname = "me"\n')
+    lib = Library(("Artist 02", "Song 01"), ("Artist 02", "Rare One"), ("Someone Else", "Song"))
+    trawlerr = SimpleNamespace(
+        check=lambda e, user: {"recording": {"mbid": M.format(0), "length": 200}, "server_song_id": "nd-start"}
+    )
+    monkeypatch.setattr(cli.Ctx, "server", lambda self, user: lib)
+    monkeypatch.setattr(cli, "Trawlerr", lambda url, key: trawlerr)
+
+    def run(*args):
+        return cli.main(["--config", str(tmp_path / "c.toml"), "radio", START, *args])
+
+    return SimpleNamespace(run=run, web=web, lib=lib, trawlerr=trawlerr, youtube=youtube, db=str(tmp_path / "s.db"))
+
+
+def test_a_preview(ctx, capsys):
+    ctx.run("--seed", "4", "--artists", "3", "--explain", "--set", "per-artist=1")
+    out = capsys.readouterr().out
+    assert "*  1. Example Band - Night Drive" in out and "25 songs," in out and "--seed 4" in out
+    assert "artist related on Deezer (1st)" in out and "artists, closest first" in out and "score 0." in out
+    (runs,) = State(ctx.db).all("SELECT count(*) AS n FROM runs")
+    assert runs["n"] == 0  # nothing is written down but the services' answers
+
+
+def test_the_services_are_asked_once(ctx, capsys):
+    ctx.run()
+    asked_ = len(ctx.web.asked)
+    ctx.run("--distance", "40", "--new", "local")
+    assert len(ctx.web.asked) == asked_
+    ctx.run("--fresh")
+    assert len(ctx.web.asked) == 2 * asked_
+    ctx.run("--distance", "80")  # further out, there's more to ask
+    assert len(ctx.web.asked) > 2 * asked_
+    state = State(ctx.db)
+    assert state.all("SELECT * FROM gathered")
+    state.gathered("x", 1, 10**12)
+    assert not state.all("SELECT * FROM gathered")  # and it doesn't stay
+
+
+def test_comparing(ctx, capsys):
+    ctx.run("--compare", "distance=0,50", "--length", "5", "--json")
+    runs = json.loads(capsys.readouterr().out)
+    assert [(r["label"], r["settings"]["distance"], len(r["songs"])) for r in runs] == [
+        ("distance = 0", 0, 4), ("distance = 50", 50, 4)]  # fmt: skip
+    ctx.run("--compare", "distance=0,50", "--length", "5")
+    assert "in common with the one before" in capsys.readouterr().out
+
+
+def test_owned_songs(ctx, capsys):
+    ctx.run("--new", "local", "--json")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert {s["title"] for s in run["songs"]} == {"Song 01", "Rare One"}
+    assert all(s["server_song_id"] for s in run["songs"]) and "you like it" in run["songs"][0]["reason"]
+    ctx.run("--new", "ignore", "--set", "length=500", "--set", "per_artist=500", "--json")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert "Rare One" not in {s["title"] for s in run["songs"]}  # only the library knows it
+
+
+def test_what_can_fail(ctx, capsys):
+    ctx.lib.down = OSError("away")
+    ctx.youtube.hits = []
+    ctx.web.broken = {"lb-radio": OSError("down")}
+    ctx.trawlerr.check = lambda e, user: 1 / 0
+    ctx.run()
+    out = capsys.readouterr().out
+    for said in (
+        "trawlerr couldn't look up",
+        "YouTube Music doesn't have",
+        "ListenBrainz didn't answer",
+        "aren't marked",
+    ):
+        assert said in out
+    assert "25 songs" in out
+    with pytest.raises(SystemExit):
+        ctx.run("--new", "local")
+    ctx.web.broken = {"deezer": OSError("down"), "lb-radio": OSError("down")}
+    with pytest.raises(SystemExit) as e:
+        ctx.run("--fresh")
+    assert "no service has anything" in str(e.value.code)
+
+
+@pytest.mark.parametrize("bad", [["--set", "x"], ["--set", "x=1"], ["--compare", "distance"], ["--distance", "far"],
+                                 ["--set", "weight_deezer=0", "--set", "weight_youtube=0", "--set",
+                                  "weight_listenbrainz=0"]])  # fmt: skip
+def test_bad_options(ctx, bad):
+    with pytest.raises(SystemExit) as e:
+        ctx.run(*bad)
+    assert str(e.value.code).startswith("reckonerr: ")
+
+
+def test_songs_offered_lately_are_known(tmp_path):
+    state = State(str(tmp_path / "s.db"))
+    rows = [
+        {"n": i, "entry": {"artist": "Artist 01 & Guest", "title": t}}
+        for i, t in enumerate(("Song (Remastered)", "Gone"), 1)
+    ]
+    p = {"id": "p", "user": "me", "source_key": "k", "name": "n", "rows": rows}
+    state.memory.record(p, {"missing": [2]}, 100)
+    assert ("artist 01", "song") in state.memory.offered_since("me", 50)
+    assert not any(t == "gone" for _, t in state.memory.offered_since("me", 50))
+    assert state.memory.offered_since("me", 101) == set() == state.memory.offered_since("other", 0)
