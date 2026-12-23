@@ -261,7 +261,9 @@ def town(owned=()):
     for key, s in songs.items():
         if key[0] in owned:
             s.owned = {"server_song_id": s.title, "rating": 0, "starred": 0, "plays": 0}
-    return radio.Prepared(Entry(1, "Example Band", "Night Drive"), None, artists, songs, ["deezer", "youtube"], [])
+    return radio.Prepared(
+        [Entry(1, "Example Band", "Night Drive")], [None], artists, songs, ["deezer", "youtube"], [], [artists]
+    )
 
 
 def play(p=None, seed=1, **knobs):
@@ -518,7 +520,7 @@ def test_what_can_fail(ctx, capsys):
     ctx.web.broken = {"deezer": OSError("down"), "lb-radio": OSError("down")}
     with pytest.raises(SystemExit) as e:
         ctx.run("--fresh")
-    assert "no service has anything" in str(e.value.code)
+    assert "no service has anything" in str(e.value.code) and "to go on" in str(e.value.code)
 
 
 @pytest.mark.parametrize("bad", [["--set", "x"], ["--set", "x=1"], ["--compare", "distance"], ["--distance", "far"],
@@ -574,11 +576,11 @@ def test_listenbrainz_puts_its_artists_in_no_order(web):
     a = gather.listenbrainz(asked())
     assert {x["place"] for x in a["artists"]} == {4, 12}
     artists, _ = radio.pool(Entry(1, "Example Band", "Night Drive"), {"listenbrainz": a})
-    radio.rank(artists, "example band", ["listenbrainz"], radio.Settings())
+    radio.rank(artists, {"example band"}, ["listenbrainz"], radio.Settings())
     fits = {round(x.fit, 6) for k, x in artists.items() if k != "example band"}
     assert len(fits) == 2
     song = radio.Song("Artist 01", "artist 01", "Song")
-    assert radio.why(song, artists["artist 01"], "example band") == "artist related on ListenBrainz"
+    assert radio.why(song, artists["artist 01"], {"example band"}) == "artist related on ListenBrainz"
 
 
 def test_an_empty_page_is_asked_for_again(web):
@@ -631,7 +633,7 @@ def test_youtube_is_asked_once_whatever_the_distance(ctx, monkeypatch):
 
 
 def test_a_related_ones_related_artists_are_said_to_be_that(ctx, capsys):
-    ctx.run("--distance", "100", "--length", "60")
+    ctx.run("--distance", "100", "--length", "200", "--seed", "1")
     assert "related to a related artist on Deezer" in capsys.readouterr().out
 
 
@@ -645,7 +647,7 @@ def test_a_song_that_fits_beats_a_song_whose_artist_does():
         gather.song("Artist 01", "Back Again", echoes=0.5), gather.song("Artist 01", "Both", named=1, echoes=0.5),
         gather.song("Artist 01", "Once More", echoes=0.25)])  # fmt: skip
     artists, songs = radio.pool(Entry(1, "Example Band", "Night Drive"), {"youtube": a})
-    p = radio.Prepared(Entry(1, "Example Band", "Night Drive"), None, artists, songs, ["youtube"], [])
+    p = radio.Prepared([Entry(1, "Example Band", "Night Drive")], [None], artists, songs, ["youtube"], [], [artists])
 
     def order(**knobs):
         play(p, per_artist=9, **knobs)
@@ -654,7 +656,7 @@ def test_a_song_that_fits_beats_a_song_whose_artist_does():
     assert order()[0] == "Both" and order()[-2:] == ["Once More", "Best Known"]
     assert order(weight_named=0, weight_echoes=0)[0] == "Best Known"
     assert order(weight_echoes=0)[-1] in {"Back Again", "Once More"}
-    assert "keeps coming back" in radio.why(songs["artist 01", "both"], artists["artist 01"], "example band")
+    assert "keeps coming back" in radio.why(songs["artist 01", "both"], artists["artist 01"], {"example band"})
 
 
 @pytest.mark.parametrize(
@@ -670,12 +672,97 @@ def test_other_versions(title, other):
 def test_everything_gathered(ctx, capsys):
     ctx.run("--gathered")
     got = json.loads(capsys.readouterr().out)
-    assert got["start"]["title"] == "Night Drive" and got["services"] == ["deezer", "listenbrainz", "youtube"]
+    assert got["starts"][0]["title"] == "Night Drive" and got["services"] == ["deezer", "listenbrainz", "youtube"]
     songs = [radio.Song(**s) for s in got["songs"]]
-    artists = {k: radio.Artist(**a | {"unordered": set(a["unordered"])}) for k, a in got["artists"].items()}
-    start = Entry(1, got["start"]["artist"], got["start"]["title"])
+    all_, one = (
+        {k: radio.Artist(**a | {"unordered": set(a["unordered"])}) for k, a in some.items()} for some in got["artists"]
+    )
+    start = Entry(1, got["starts"][0]["artist"], got["starts"][0]["title"])
     keyed = {(s.by, title_key(s.title)): s for s in songs}
-    p = radio.Prepared(start, None, artists, keyed, got["services"], [])
+    p = radio.Prepared([start], [None], all_, keyed, got["services"], [], [one])
     ctx.run("--json", "--seed", "3")
     (run,) = json.loads(capsys.readouterr().out)
     assert [s.title for s in play(p, 3)[1]] == [s["title"] for s in run["songs"]]  # it can be replayed elsewhere
+
+
+# -- several starting songs ------------------------------------------------------------------------
+
+
+def corner(start, artists, named=()):
+    """What one service says of one starting song."""
+    a = gather.answer("x", [{"name": n, "hop": 1} for n in artists], [
+        *(gather.song(n, f"{n} hit {i}", place=i, of=9) for n in [start.artist, *artists] for i in range(9)),
+        *(gather.song(n, t, named=1) for n, t in named)])  # fmt: skip
+    return (start, *radio.pool(start, {"youtube": a}))
+
+
+def several(*pools):
+    starts = [p[0] for p in pools]
+    return radio.Prepared(starts, [None] * len(pools), *radio.join(pools), ["youtube"], [], [p[1] for p in pools])
+
+
+ONE, TWO, THREE = (Entry(1, f"Start {n}", f"Song {n}") for n in "ABC")
+
+
+def test_what_the_starting_songs_have_in_common_comes_first():
+    p = several(
+        corner(ONE, ["Only A 1", "Only A 2", "Only A 3", "Common"], [("Common", "Shared"), ("Only A 1", "Alone")]),
+        corner(TWO, ["Only B 1", "Only B 2", "Only B 3", "Common"], [("Common", "Shared")]),
+        corner(THREE, ["Only C 1", "Only C 2", "Common", "Start A"]),
+    )
+    order = radio.rank_all(p, radio.Settings())
+    assert order[0].name == "Common" and order[0].starts == [0, 1, 2]  # last on each one's list
+    assert {p.artists[k].far for k in p.homes} == {0.0}  # also as another's related artist
+    _, songs, _ = play(p, randomness=0)
+    assert songs[0].title == "Shared" and songs[0].after == [0, 1]
+    assert p.songs["common", "shared"].score > p.songs["only a 1", "alone"].score
+    said = radio.why(songs[0], p.artists["common"], p.homes, p.titles)
+    assert said.startswith(
+        "artist goes with Song A, Song B and Song C; YouTube Music would play it after Song A and Song B"
+    )
+
+
+def test_several_starting_artists_share_their_places():
+    p = several(*(corner(s, [f"X {s.title} {i}" for i in range(9)]) for s in (ONE, TWO, THREE)))
+    _, songs, _ = play(p)
+    assert len(songs) == 22 and not {s.by for s in songs} & p.homes  # the starting songs are theirs
+    p = several(corner(ONE, ["X"]), corner(TWO, ["Y"]))
+    _, songs, notes = play(p)
+    assert sum(s.by in p.homes for s in songs) == 2 and "8 of 25" in notes[0]
+
+
+def test_each_starting_song_has_an_equal_say():
+    """One that several services know well mustn't drown one that only one knows."""
+    loud = corner(ONE, [f"Loud {i}" for i in range(5)])
+    for a in loud[1].values():
+        a.places |= {s: p for s in ("deezer", "listenbrainz") for p in a.places.values()}
+    p = several(loud, corner(TWO, [f"Quiet {i}" for i in range(5)]))
+    p.services = ["deezer", "listenbrainz", "youtube"]
+    first = [a.name.split()[0] for a in radio.rank_all(p, radio.Settings())[:4]]
+    assert sorted(first) == ["Loud", "Loud", "Quiet", "Quiet"]
+
+
+def test_the_starting_songs_arent_offered():
+    a = corner(ONE, ["Start B"], [("Start B", "Song B")])
+    p = several(a, corner(TWO, ["Start A"], [("Start A", "Song A")]))
+    assert ("start b", "song b") not in p.songs and ("start a", "song a") not in p.songs
+
+
+def test_starting_from_several(ctx, capsys):
+    more = ("--with", "Artist 03 - Song 01", "--with", "Example Band - Night Drive")  # one of them twice
+    ctx.run(*more, "--artists", "5")
+    out = capsys.readouterr().out
+    assert "  1. Example Band - Night Drive" in out and "  2. Artist 03 - Song 01" in out and "  3. " in out
+    assert "goes with 2 of 2" in out and "artist goes with Night Drive and Song 01" in out and "25 songs" in out
+    ctx.run(*more, "--json")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert [s["title"] for s in run["starts"]] == ["Night Drive", "Song 01"] and len(run["songs"]) == 23
+    with pytest.raises(SystemExit) as e:
+        ctx.run(*(x for n in range(5) for x in ("--with", f"Artist {n:02d} - Song 01")))
+    assert "too many" in str(e.value.code)
+
+
+def test_one_starting_song_nobody_knows(ctx, capsys):
+    ctx.run("--with", "Nobody - Nothing")
+    out = capsys.readouterr().out
+    assert "note: Nothing: no service has anything for this song" in out and "25 songs" in out

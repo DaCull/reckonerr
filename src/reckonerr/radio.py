@@ -1,4 +1,4 @@
-"""The radio: a playlist from one starting song.
+"""The radio: a playlist from one starting song, or a few that have something in common.
 
 Artists are scored by how many services relate them to the starting one, and how closely;
 songs by a few things known about each; then songs are drawn, better ones more likely.
@@ -21,6 +21,7 @@ from .sources import Entry
 CACHE_S = 6 * 3600  # what the services said is kept this long, to turn knobs without asking again
 FAR = 60  # from this distance on, related artists' related artists count too
 RECENT_S = 30 * 86400
+MOST_STARTS = 5
 NEW = {"local": 0, "mixed": 50, "new": 100, "ignore": None}
 NEAR_PLACES = 5  # a service's 6th closest artist counts half as much as its closest
 
@@ -77,6 +78,7 @@ class Song:
     ids: dict = field(default_factory=dict)
     named: dict = field(default_factory=dict)  # service -> place in what it plays after the start
     echoes: dict = field(default_factory=dict)  # service -> how often it keeps coming back, 0-1
+    after: list = field(default_factory=list)  # with several starting songs: which of them it was named for
     known: float | None = None  # 1: the artist's best known song, 0: the least known one listed
     owned: dict | None = None  # the music server's entry
     recent: bool = False
@@ -90,6 +92,7 @@ class Artist:
     places: dict = field(default_factory=dict)  # service -> place in its list
     unordered: set = field(default_factory=set)  # the services that put their artists in no order
     hop: int = 1
+    starts: list = field(default_factory=list)  # with several starting songs: which of them it goes with
     fit: float = 0.0
     far: float = 0.0  # 0: the starting artist, 1: the last on the list
 
@@ -167,21 +170,80 @@ def pool(start, gathered):
     return artists, songs
 
 
-def rank(artists, home, services, cfg):
+def join(pools):
+    """One pool out of several starting songs' own: ({artist key: Artist}, {key: Song}).
+    pools: [(start, artists, songs)]."""
+    if len(pools) == 1:
+        return pools[0][1:]
+    homes, artists, songs = {artist_key(start.artist) for start, _, _ in pools}, {}, {}
+    itself = {(artist_key(start.artist), title_key(start.title)) for start, _, _ in pools}
+    for i, (_, some, _) in enumerate(pools):
+        for key, a in some.items():
+            all_ = artists.setdefault(key, Artist(a.name, hop=a.hop))
+            all_.hop = 1 if key in homes else min(all_.hop, a.hop)
+            all_.starts.append(i)
+            all_.unordered |= a.unordered
+            for service, place in a.places.items():
+                all_.places[service] = min(place, all_.places.get(service, place))
+    for i, (_, _, some) in enumerate(pools):
+        for key, s in some.items():
+            if key in itself:
+                continue
+            if key not in songs:
+                songs[key] = dataclasses.replace(s, named={}, echoes={}, after=[])
+            both = songs[key]
+            both.ids, both.length = {**s.ids, **both.ids}, both.length or s.length
+            if s.named or s.echoes:
+                both.after.append(i)
+            for service, place in s.named.items():
+                both.named[service] = min(place, both.named.get(service, place))
+            for service, share in s.echoes.items():
+                both.echoes[service] = max(share, both.echoes.get(service, 0))
+            if s.known is not None:
+                both.known = max(s.known, both.known or 0)
+    return artists, songs
+
+
+def rank_all(p, cfg):
+    """Score the artists of one starting song, or of several: then what they have in
+    common comes first."""
+    homes = p.homes
+    if len(p.each) == 1:
+        return rank(p.artists, homes, p.services, cfg)
+    for a in p.artists.values():
+        a.fit = 0.0
+    for start, some in zip(p.starts, p.each, strict=True):
+        order = rank(some, {artist_key(start.artist)}, p.services, cfg)
+        best = order[0].fit if order else 1
+        for a in order:  # each starting song has an equal say, however many services know it
+            a.fit /= best * len(p.starts)
+        for key, a in some.items():
+            p.artists[key].fit += a.fit
+    for a in p.artists.values():
+        a.fit *= (len(a.starts) / len(p.starts)) ** (cfg.agreement / 50)
+    return in_order(p.artists, homes)
+
+
+def in_order(artists, homes):
+    for key in homes:
+        artists[key].fit, artists[key].far = 1.0, 0.0
+    order = sorted((a for k, a in artists.items() if k not in homes and a.fit > 0), key=lambda a: (-a.fit, a.name))
+    for i, a in enumerate(order, 1):
+        a.far = i / len(order)
+    return order
+
+
+def rank(artists, homes, services, cfg):
     """Score the artists and put them in order: Artist.fit and Artist.far."""
     weights = {s: getattr(cfg, f"weight_{s}") for s in services}
     total = sum(weights.values()) or 1
     for key, a in artists.items():
-        if key == home:
-            a.fit = 1.0
+        if key in homes:
             continue
         near = sum(weights[s] * NEAR_PLACES / (NEAR_PLACES + p) for s, p in a.places.items()) / total
         share = sum(weights[s] for s in a.places) / total
         a.fit = near * share ** (cfg.agreement / 50) / a.hop
-    order = sorted((a for k, a in artists.items() if k != home and a.fit > 0), key=lambda a: (-a.fit, a.name))
-    for i, a in enumerate(order, 1):
-        a.far = i / len(order)
-    return order
+    return in_order(artists, homes)
 
 
 def taste_of(entry):
@@ -193,7 +255,7 @@ def taste_of(entry):
     return min(1.0, 0.5 + 0.1 * math.log2(1 + (entry.get("plays") or 0)))
 
 
-def score(song, artist, services, cfg):
+def score(song, artist, services, cfg, starts=1):
     """How well a song fits, 0-1, as the weighted mean of its signals; then how far its
     artist is, and whether it was offered lately."""
     weights = {s: getattr(cfg, f"weight_{s}") for s in services}
@@ -203,7 +265,10 @@ def score(song, artist, services, cfg):
     # two ways to know that the song itself fits, and not only its artist: either will do,
     # and both together are better still
     named, echoes = (0.8 * min(1, x) * w / 100 for x, w in ((named, cfg.weight_named), (echoes, cfg.weight_echoes)))
-    signals = {"song": (1 - (1 - named) * (1 - echoes), max(cfg.weight_named, cfg.weight_echoes))}
+    fits = 1 - (1 - named) * (1 - echoes)
+    if starts > 1 and song.after:  # half for one of the starting songs, all of it for all
+        fits *= 0.5 + 0.5 * (len(song.after) - 1) / (starts - 1)
+    signals = {"song": (fits, max(cfg.weight_named, cfg.weight_echoes))}
     # a song on nobody's list of best known ones is most likely a lesser known one
     known = 0.1 if song.known is None else song.known
     signals["familiarity"] = (1 - abs(known - cfg.familiarity / 100), cfg.weight_familiarity)
@@ -224,7 +289,7 @@ def luck(seed, key):
     return random.Random(f"{seed}|{key[0]}|{key[1]}").random()
 
 
-def draw(songs, home, cfg, seed):
+def draw(songs, homes, cfg, seed):
     """The songs, best first with some luck, within the limits per artist and the quota of
     new ones. Returns (songs, note)."""
     spread, scored = cfg.randomness / 100, []
@@ -233,14 +298,16 @@ def draw(songs, home, cfg, seed):
             chance = -math.log(-math.log(luck(seed, key) or 1e-12))
             scored.append((math.log(s.score) + spread * chance, key, s))
     scored = [(x, s) for x, _, s in sorted(scored, key=lambda x: (-x[0], x[1]))]
-    want, count, taken = cfg.length - 1, {home: 1}, []
+    want, count, taken = max(0, cfg.length - len(homes)), dict.fromkeys(homes, 1), []
+    # several starting artists share what one may have; the starting songs count
+    own = math.ceil(cfg.per_start_artist / len(homes))
 
     def take(some, most):
         got = 0
         for _, s in some:
             if got >= most:
                 break
-            if s in taken or count.get(s.by, 0) >= (cfg.per_start_artist if s.by == home else cfg.per_artist):
+            if s in taken or count.get(s.by, 0) >= (own if s.by in homes else cfg.per_artist):
                 continue
             count[s.by] = count.get(s.by, 0) + 1
             taken.append(s)
@@ -263,7 +330,7 @@ def draw(songs, home, cfg, seed):
                 )
                 note += " songs fit, so there are more of the other kind"
     if len(taken) < want:
-        short = f"{len(taken) + 1} of {cfg.length} songs: nothing else fits these settings"
+        short = f"{len(taken) + len(homes)} of {cfg.length} songs: nothing else fits these settings"
         note = f"{note}; {short}" if note else short
     return taken, note
 
@@ -294,10 +361,18 @@ def _nth(n):
     return f"{n}{end}"
 
 
-def why(song, artist, home):
-    out = []
-    if song.by == home:
-        out.append("by the starting artist")
+def _both(names):
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]])) if names else ""
+
+
+def why(song, artist, homes, titles=()):
+    """titles: the starting songs', if there are several."""
+    out, several = [], len(titles) > 1
+    if song.by in homes:
+        out.append("by a starting artist" if several else "by the starting artist")
+    elif artist.places and several:
+        further = "a related artist's related artist, for" if artist.hop > 1 else "artist goes with"
+        out.append(f"{further} {_both([titles[i] for i in artist.starts])}")
     elif artist.places:
         on = ", ".join(
             SAID[s] if s in artist.unordered or artist.hop > 1 else f"{SAID[s]} ({_nth(p + 1)})"
@@ -305,7 +380,8 @@ def why(song, artist, home):
         )
         out.append(f"related to a related artist on {on}" if artist.hop > 1 else f"artist related on {on}")
     if song.named:
-        out.append(f"{' and '.join(SAID[s] for s in sorted(song.named))} would play it next")
+        after = f" after {_both([titles[i] for i in song.after])}" if several else " next"
+        out.append(f"{_both([SAID[s] for s in sorted(song.named)])} would play it{after}")
     if any(e > 0.2 for e in song.echoes.values()):
         out.append("keeps coming back")
     if song.known is not None:
@@ -342,14 +418,14 @@ def known_there(server, start):
     return max(same, key=lambda e: bool(e["mbid"]), default=None)
 
 
-def library(server, artists, songs, start, *, add):
+def library(server, artists, songs, starts, *, add):
     """Mark the songs that are in the library. add: the related artists' other songs there
     become candidates too."""
-    home, itself = artist_key(start.artist), title_key(start.title)
+    itself = {(artist_key(start.artist), title_key(start.title)) for start in starts}
     for key, a in artists.items():
         for e in server.songs_by(a.name):
             title = title_key(e["title"])
-            if key not in credited(e["artist"]) or version_of(e["title"]) or (key == home and title == itself):
+            if key not in credited(e["artist"]) or version_of(e["title"]) or (key, title) in itself:
                 continue
             found = songs.get((key, title))
             if found is None and add and title:
@@ -362,12 +438,21 @@ def library(server, artists, songs, start, *, add):
 class Prepared:
     """Everything a radio needs, before any knob but the distance's reach is used."""
 
-    start: Entry
-    start_id: str | None
+    starts: list  # of Entry
+    start_ids: list  # the music server's, or None
     artists: dict
     songs: dict
     services: list
     notes: list
+    each: list  # the artists for each starting song alone (one: the same as artists)
+
+    @property
+    def homes(self):
+        return {artist_key(start.artist) for start in self.starts}
+
+    @property
+    def titles(self):
+        return [start.title for start in self.starts]
 
 
 class Radio:
@@ -405,22 +490,42 @@ class Radio:
                     notes.append(f"{SAID[name]} didn't answer ({type(e).__name__}: {str(e)[:120]})")
         return answers, notes
 
-    def prepare(self, text, settings, *, fresh=False):
+    def find(self, text):
+        """(the starting song, its ID on the music server or None, [notes])"""
         start, start_id, note = start_song(text, self.trawlerr, self.user)
         if not start.mbid or not start_id:
-            with contextlib.suppress(Exception):  # it only helps; the library is read again below
+            with contextlib.suppress(Exception):  # it only helps; the library is read again later
                 there = known_there(self.server, start) or {}
                 start.mbid, start_id = start.mbid or there.get("mbid"), start_id or there.get("server_song_id")
+        return start, start_id, [note] if note else []
+
+    def prepare(self, texts, settings, *, fresh=False):
+        """texts: the starting songs, "Artist - Title"; the first gives the radio its name."""
         services = [s for s in tools.GATHERERS if getattr(settings, f"weight_{s}")]
         if not services:
             raise ValueError("every service is turned off (weight_deezer and the others are 0)")
-        answers, notes = self.gather(start, services, 2 if settings.distance >= FAR else 1, fresh=fresh)
-        notes = ([note] if note else []) + notes
-        if not any(a["artists"] or a["songs"] for a in answers.values()):
-            raise ValueError("no service has anything for this song: " + "; ".join(notes))
-        artists, songs = pool(start, answers)
+        found, seen = [], set()
+        for start, start_id, notes in [self.find(text) for text in texts]:
+            key = (artist_key(start.artist), title_key(start.title))
+            if key not in seen:
+                seen.add(key)
+                found.append((start, start_id, notes))
+        if len(found) > MOST_STARTS:
+            raise ValueError(f"{len(found)} starting songs are too many: {MOST_STARTS} at most")
+        pools, notes, used = [], [], set()
+        for start, _, said in found:
+            answers, more = self.gather(start, services, 2 if settings.distance >= FAR else 1, fresh=fresh)
+            which = f"{start.title}: " if len(found) > 1 else ""
+            notes += [which + n for n in said + more]
+            if not any(a["artists"] or a["songs"] for a in answers.values()):
+                notes.append(f"{which}no service has anything for this song")
+            used |= set(answers)
+            pools.append((start, *pool(start, answers)))
+        if not any(songs or len(artists) > 1 for _, artists, songs in pools):
+            raise ValueError("no service has anything to go on: " + "; ".join(notes))
+        starts, (artists, songs) = [f[0] for f in found], join(pools)
         try:
-            library(self.server, artists, songs, start, add=settings.new is not None)
+            library(self.server, artists, songs, starts, add=settings.new is not None)
         except Exception as e:  # noqa: BLE001
             if settings.new is not None:
                 raise
@@ -428,19 +533,20 @@ class Radio:
         lately = self.state.memory.offered_since(self.user.name, self.now() - RECENT_S)
         for s in songs.values():
             s.recent = any((who, title_key(s.title)) in lately for who in credited(s.artist) | {s.by})
-        return Prepared(start, start_id, artists, songs, sorted(answers), notes)
+        each = [some for _, some, _ in pools]
+        return Prepared(starts, [f[1] for f in found], artists, songs, sorted(used), notes, each)
 
 
 def play(p, settings, seed):
     """(songs in order, notes) for these settings. The same seed gives the same luck."""
-    home = artist_key(p.start.artist)
-    rank(p.artists, home, p.services, settings)
+    homes = p.homes
+    rank_all(p, settings)
     usable = {}
     for key, s in p.songs.items():
         a = p.artists[s.by]
         said = s.named or s.echoes or s.known is not None  # by a service, and not only in the library
-        if (a.fit > 0 or s.by == home) and (said or settings.new is not None):
-            score(s, a, p.services, settings)
+        if (a.fit > 0 or s.by in homes) and (said or settings.new is not None):
+            score(s, a, p.services, settings, len(p.starts))
             usable[key] = s
-    chosen, note = draw(usable, home, settings, seed)
+    chosen, note = draw(usable, homes, settings, seed)
     return arrange(chosen, p.artists), [note] if note else []

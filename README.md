@@ -199,7 +199,13 @@ reckonerr radio "Scott Joplin - Maple Leaf Rag"
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --new mixed --distance 30 --length 40
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --compare distance=0,25,50,75,100
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --artists 20 --explain
+reckonerr radio "Scott Joplin - Maple Leaf Rag" --with "Example Band - Night Drive"
 ```
+
+**When a song isn't typical of its artist**, one starting song isn't enough: the services
+mostly know which *artists* go together, so you get the artist's radio and not the song's.
+Add up to four songs that share what you mean (`--with`, once for each). Artists and songs
+that go with more than one of them then come first.
 
 It asks Deezer, YouTube Music and ListenBrainz which artists go with the starting one and
 which songs they'd play next, and carries on with whichever answer. Artists that several

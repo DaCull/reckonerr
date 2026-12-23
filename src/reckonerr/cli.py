@@ -464,10 +464,10 @@ def _radio_settings(ctx, args):
     return settings
 
 
-def _radio_line(n, s, p, home, explain):
+def _radio_line(n, s, p, explain):
     owned = "*" if s.owned else " "
     print(f"{owned}{n:>3}. {s.artist} - {s.title}")
-    print(f"        {radio.why(s, p.artists[s.by], home)}")
+    print(f"        {radio.why(s, p.artists[s.by], p.homes, p.titles)}")
     if explain:
         parts = ", ".join(f"{k} {v}" for k, v in s.parts.items())
         print(f"        score {s.score:.3f} ({parts}{', offered lately' if s.recent else ''})")
@@ -490,11 +490,11 @@ def cmd_radio(ctx, args):
     runs, said = [], set()
     for label, one in tries:
         print(f"asking around{' (' + label + ')' if label else ''}...", file=sys.stderr)
-        p = maker.prepare(args.start, one, fresh=args.fresh and not runs)
+        p = maker.prepare([args.start, *(args.also or [])], one, fresh=args.fresh and not runs)
         for note in p.notes:
             if note not in said:
                 said.add(note)
-                print(f"note: {note}")
+                print(f"note: {note}", file=sys.stderr if args.json or args.gathered else sys.stdout)
         songs, notes = radio.play(p, one, seed)
         runs.append((label, one, p, songs, notes))
     if args.gathered:
@@ -502,21 +502,26 @@ def cmd_radio(ctx, args):
     if args.json:
         return print(json.dumps([_radio_json(r, seed) for r in runs], indent=2))
     for label, _, p, songs, notes in runs:
-        home = radio.artist_key(p.start.artist)
         if args.artists:
             print(f"\nartists{', ' + label if label else ''}, closest first:")
             for a in sorted(p.artists.values(), key=lambda a: a.far)[: args.artists]:
                 places = ", ".join(
                     radio.SAID[s] + ("" if s in a.unordered else f" {n + 1}") for s, n in sorted(a.places.items())
                 )
-                print(f"  {a.fit:.2f}  {a.name}  ({places or 'the start'}{'; further on' if a.hop > 1 else ''})")
-        print(f"\n{label + ': ' if label else ''}radio for {p.start.artist} - {p.start.title}  (* you own it)")
-        start = "*" if p.start_id else " "
-        print(f"{start}  1. {p.start.artist} - {p.start.title}\n        the starting song")
-        for n, s in enumerate(songs, 2):
-            _radio_line(n, s, p, home, args.explain)
-        new = sum(not s.owned for s in songs) + (not p.start_id)
-        print(f"{len(songs) + 1} songs, {new} new to you, by {len({s.by for s in songs} | {home})} artists")
+                more = "; further on" if a.hop > 1 else ""
+                if len(p.starts) > 1:
+                    more += f"; goes with {len(a.starts)} of {len(p.starts)}"
+                start = radio.artist_key(a.name) in p.homes
+                print(f"  {a.fit:.2f}  {a.name}  ({'a start' if start else places + more})")
+        print(f"\n{label + ': ' if label else ''}radio for {p.starts[0].artist} - {p.starts[0].title}  (* you own it)")
+        for n, (start, there) in enumerate(zip(p.starts, p.start_ids, strict=True), 1):
+            print(f"{'*' if there else ' '}{n:>3}. {start.artist} - {start.title}\n        a starting song")
+        for n, s in enumerate(songs, len(p.starts) + 1):
+            _radio_line(n, s, p, args.explain)
+        new = sum(not s.owned for s in songs) + p.start_ids.count(None)
+        print(
+            f"{len(songs) + len(p.starts)} songs, {new} new to you, by {len({s.by for s in songs} | p.homes)} artists"
+        )
         for note in notes:
             print(f"note: {note}")
     if len(runs) > 1:
@@ -528,29 +533,38 @@ def cmd_radio(ctx, args):
     return None
 
 
+def _radio_starts(p):
+    return [
+        {"artist": s.artist, "title": s.title, "mbid": s.mbid, "server_song_id": there}
+        for s, there in zip(p.starts, p.start_ids, strict=True)
+    ]
+
+
 def _radio_gathered(p):
     """Everything the radio has to choose from, to try settings on somewhere else."""
     return {
-        "start": dataclasses.asdict(p.start) | {"server_song_id": p.start_id},
+        "starts": _radio_starts(p),
         "services": p.services,
         "notes": p.notes,
-        "artists": {k: dataclasses.asdict(a) | {"unordered": sorted(a.unordered)} for k, a in p.artists.items()},
+        "artists": [
+            {k: dataclasses.asdict(a) | {"unordered": sorted(a.unordered)} for k, a in some.items()}
+            for some in [p.artists, *p.each]
+        ],  # all together, then for each starting song
         "songs": [dataclasses.asdict(s) for s in p.songs.values()],
     }
 
 
 def _radio_json(run, seed):
     label, settings, p, songs, notes = run
-    home = radio.artist_key(p.start.artist)
     return {
         "label": label or None,
         "seed": seed,
         "settings": dataclasses.asdict(settings),
-        "start": {"artist": p.start.artist, "title": p.start.title, "server_song_id": p.start_id},
+        "starts": _radio_starts(p),
         "songs": [
             {"artist": s.artist, "title": s.title, "album": s.album, "length": s.length, "ids": s.ids,
              "server_song_id": (s.owned or {}).get("server_song_id"), "score": round(s.score, 4), "parts": s.parts,
-             "reason": radio.why(s, p.artists[s.by], home)} for s in songs
+             "reason": radio.why(s, p.artists[s.by], p.homes, p.titles)} for s in songs
         ],
         "notes": p.notes + notes,
     }  # fmt: skip
@@ -638,8 +652,10 @@ def main(argv=None):
     p = sub.add_parser("restore", help="let a removed song come back")
     p.add_argument("number", type=int, help="its number in `reckonerr removed`")
     p.set_defaults(fn=cmd_restore)
-    p = sub.add_parser("radio", help="preview a playlist from one starting song; downloads nothing")
+    p = sub.add_parser("radio", help="preview a playlist from a starting song or a few; downloads nothing")
     p.add_argument("start", help='the starting song: "Artist - Title"')
+    p.add_argument("--with", action="append", dest="also", metavar="SONG",
+                   help="another starting song, up to four: what they have in common counts most")  # fmt: skip
     p.add_argument("--user", help="whose library and taste (default: the only user)")
     p.add_argument("--new", help="local, mixed, new, ignore (default), or the share of new songs, 0-100")
     p.add_argument("--distance", help="how far from the starting artist, 0-100 (default 10)")
