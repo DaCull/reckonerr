@@ -8,6 +8,8 @@ data and returns plain data (tools.py has the rules):
      "songs": [{"artist": the credit, "by": its first artist, "title", "album", "length",
                 "ids": {...},
                 "named": its place in what the service plays after the starting song, or None,
+                "echoes": in how many of the lists that follow its first suggestions the song is
+                too, 0-1, or None,
                 "place": its place among that artist's best known songs, or None, "of": how many}],
      "notes": ["what went wrong or was left out"]}"""
 
@@ -25,6 +27,7 @@ DEEZER = "https://api.deezer.com"
 MUSICBRAINZ = "https://musicbrainz.org/ws/2"
 PAUSE_S = {"musicbrainz.org": 1.2, "api.listenbrainz.org": 0.4, "api.deezer.com": 0.12}
 RELATED, KNOWN, SECOND = 20, 25, 5  # related artists; best known songs of each; how many are followed on
+FOLLOWED = 8  # how many of the songs played after the starting one are followed on
 BROKEN = 3  # this many failures of a service in a row, and it's left alone
 _turn, _last = threading.Lock(), {}
 
@@ -95,10 +98,10 @@ def is_it(artist, title, credit, found):
     return bool(want) and got == want and bool(credited(artist) & credited(credit))
 
 
-def song(credit, title, *, by=None, album=None, length=None, named=None, place=None, of=None, **ids):
+def song(credit, title, *, by=None, album=None, length=None, named=None, echoes=None, place=None, of=None, **ids):
     ids = {k: v for k, v in ids.items() if v}
     return {"artist": credit, "by": by or credit, "title": title, "album": album, "length": length, "ids": ids,
-            "named": named, "place": place, "of": of}  # fmt: skip
+            "named": named, "echoes": echoes, "place": place, "of": of}  # fmt: skip
 
 
 def answer(matched, artists, songs, notes=()):
@@ -214,15 +217,38 @@ def youtube(request):
     if not hit:
         raise NotFound
     tracks = yt.get_watch_playlist(videoId=hit["videoId"], radio=True, limit=50).get("tracks") or []
-    songs, order = [], []
-    for i, t in enumerate(tracks):
-        lead = ((t.get("artists") or [{}])[0].get("name") or "").strip()
-        if not lead or not t.get("title") or t.get("videoId") == hit["videoId"]:
+
+    def lead(t):
+        return ((t.get("artists") or [{}])[0].get("name") or "").strip()
+
+    def as_song(t, **kw):
+        return song(credit(t), t["title"], by=lead(t), album=(t.get("album") or {}).get("name"),
+                    length=_seconds(t.get("length")), **kw)  # fmt: skip
+
+    tracks = [t for t in tracks if lead(t) and t.get("title") and t.get("videoId") != hit["videoId"]]
+    order = [lead(t) for t in tracks]
+    extra, follow = Several("lists of related artists"), Several("lists that follow a song")
+    # what's played after the first of them, each by another artist: a song that keeps
+    # coming back belongs to the same corner of music, and not only its artist does
+    first = list({artist_key(lead(t)): t for t in reversed(tracks) if t.get("videoId")}.values())[::-1][:FOLLOWED]
+    came, lists_read = {}, 0
+    for t in first:
+        page = follow.get(yt.get_watch_playlist, videoId=t["videoId"], radio=True, limit=50)
+        if not page:
             continue
-        order.append(lead)
-        songs.append(song(credit(t), t["title"], by=lead, album=(t.get("album") or {}).get("name"),
-                          length=_seconds(t.get("length")), named=i))  # fmt: skip
-    extra = Several("lists of related artists")
+        lists_read += 1
+        named = [x for x in page.get("tracks") or [] if lead(x) and x.get("title") and not fits(x)]
+        here = {(artist_key(lead(x)), title_key(x["title"])): x for x in named}
+        here.pop((artist_key(lead(t)), title_key(t["title"])), None)
+        for key, x in here.items():
+            came[key] = (came.get(key, (0, x))[0] + 1, x)
+    echo = {key: n / lists_read for key, (n, _) in came.items()}
+    keys = [(artist_key(lead(t)), title_key(t["title"])) for t in tracks]
+    songs = [as_song(t, named=i, echoes=echo.get(k, 0.0) if lists_read else None)
+             for i, (k, t) in enumerate(zip(keys, tracks, strict=True), 1)]  # fmt: skip
+    again = [(n, key, x) for key, (n, x) in came.items() if n > 1 and key not in keys]
+    again.sort(key=lambda a: (-a[0], a[1]))
+    songs += [as_song(x, echoes=echo[key]) for _, key, x in again]
     lists, known = [], []
     for a in [a for a in hit.get("artists") or [] if a.get("id") and a.get("name")][:3]:
         page = extra.get(yt.get_artist, a["id"]) or {}
@@ -243,8 +269,10 @@ def youtube(request):
             key = artist_key(name)
             if key not in best or i < best[key][0]:
                 best[key] = (i, name)
-    ranked = sorted(best.values(), key=lambda b: b[0])
-    return answer(f"{credit(hit)} - {hit['title']}", [{"name": n, "hop": 1} for _, n in ranked], songs, extra.notes())
+    for _, key, x in again:  # those only heard further on come last
+        best.setdefault(key[0], (len(tracks), lead(x)))
+    ranked = [{"name": n, "hop": 1} for _, n in sorted(best.values(), key=lambda b: b[0])]
+    return answer(f"{credit(hit)} - {hit['title']}", ranked, songs, extra.notes() + follow.notes())
 
 
 def _seconds(text):
@@ -279,42 +307,33 @@ def listenbrainz(request):
         who = [a["id"] for a in found.get("artists") or [] if artist_key(a.get("name")) == artist_key(one)][:1]
     if not who:
         raise NotFound
-    artists, rows, seen = [], [], set(who)
+    artists, wanted, seen = [], [(mbid, None) for mbid in who], set(who)
     # its closest artists, then further ones. Within one kind it puts them in no order, so
     # they share a place in the middle
     for mode, place in (("easy", 4), ("medium", 12), ("hard", 20))[: 2 if request["depth"] == 1 else 3]:
         for start in who:
-            q = {
-                "mode": mode,
-                "max_similar_artists": 12,
-                "max_recordings_per_artist": 8,
-                "pop_begin": 0,
-                "pop_end": 100,
-            }
+            # the songs it adds are any songs at all, so one is enough to learn the artist
+            q = {"mode": mode, "max_similar_artists": 12, "max_recordings_per_artist": 1}
+            q |= {"pop_begin": 0, "pop_end": 100}
             data = ask(f"{base}/lb-radio/artist/{start}", q, headers=headers) or {}
             for mbid, listed in data.items():
-                items = [r for r in listed if r.get("recording_mbid")] if isinstance(listed, list) else []
-                own = mbid == start and mode == "easy"
-                if not items or (mbid in seen and not own):
-                    continue
-                seen.add(mbid)
-                lead = items[0].get("similar_artist_name") or (first_credited(name) if own else None)
-                items.sort(key=lambda r: -(r.get("total_listen_count") or 0))
-                rows += [(lead, r["recording_mbid"], i, len(items)) for i, r in enumerate(items)]
-                if lead and not own:
+                lead = listed[0].get("similar_artist_name") if isinstance(listed, list) and listed else None
+                if lead and mbid not in seen:
+                    seen.add(mbid)
+                    wanted.append((mbid, lead))
                     artists.append({"name": lead, "hop": 2 if mode == "hard" else 1, "place": place})
     if not artists:
         return answer(f"{name} (the artist)", [], [], ["it lists no similar artists"])
-    known, several = {}, Several("groups of song titles")
-    for i in range(0, len(rows), 50):
-        known.update(several.get(about, [r[1] for r in rows[i : i + 50]]) or {})
-    songs = []
-    for lead, mbid, place, of in rows:
-        m = known.get(mbid) or {}
-        rec, credit = m.get("recording") or {}, (m.get("artist") or {}).get("name")
-        if rec.get("name") and (credit or lead):
-            length = rec["length"] / 1000 if isinstance(rec.get("length"), (int, float)) else None
-            songs.append(
-                song(credit or lead, rec["name"], by=lead or credit, length=length, place=place, of=of, mbid=mbid)
-            )
+    songs, several = [], Several("artists' most played songs")
+    for mbid, lead in wanted:
+        rows = several.get(ask, f"{base}/popularity/top-recordings-for-artist/{mbid}", headers=headers) or []
+        best = {}  # most played first; the same song can be there as several recordings
+        for r in rows if isinstance(rows, list) else []:
+            if r.get("recording_name") and r.get("artist_name") and r.get("recording_mbid"):
+                best.setdefault(title_key(r["recording_name"]), r)
+        top = list(best.values())[:KNOWN]
+        for i, r in enumerate(top):
+            length = r["length"] / 1000 if isinstance(r.get("length"), (int, float)) else None
+            songs.append(song(r["artist_name"], r["recording_name"], by=lead or first_credited(r["artist_name"]),
+                              length=length, place=i, of=len(top), mbid=r["recording_mbid"]))  # fmt: skip
     return answer(f"{name} (the artist)", artists, songs, several.notes())

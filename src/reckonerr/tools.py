@@ -127,6 +127,9 @@ def checked_gathering(tool, answer):
         fits = isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 86400
         return v if fits else None
 
+    def share(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0.0
+
     out = []
     for s in songs[:MAX_SONGS]:
         if not isinstance(s, dict) or not (text(s.get("artist")) and text(s.get("title")) and text(s.get("by"))):
@@ -139,6 +142,7 @@ def checked_gathering(tool, answer):
         out.append(
             {k: s[k] for k in ("artist", "title", "by")}
             | {k: s.get(k) for k in ("named", "place")}
+            | {"echoes": min(1.0, share(s.get("echoes")))}
             | {"of": s.get("of") or 1, "album": s["album"] if text(s.get("album")) else None}
             | {"length": length(s.get("length")), "ids": good}
         )

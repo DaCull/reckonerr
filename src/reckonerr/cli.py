@@ -497,6 +497,8 @@ def cmd_radio(ctx, args):
                 print(f"note: {note}")
         songs, notes = radio.play(p, one, seed)
         runs.append((label, one, p, songs, notes))
+    if args.gathered:
+        return print(json.dumps(_radio_gathered(runs[0][2])))
     if args.json:
         return print(json.dumps([_radio_json(r, seed) for r in runs], indent=2))
     for label, _, p, songs, notes in runs:
@@ -524,6 +526,17 @@ def cmd_radio(ctx, args):
             print(f"  {label}: {sum((s.by, s.title) in old for s in songs)} of {len(songs)} songs")
     print(f"\nthis is a preview. The same again: --seed {seed}")
     return None
+
+
+def _radio_gathered(p):
+    """Everything the radio has to choose from, to try settings on somewhere else."""
+    return {
+        "start": dataclasses.asdict(p.start) | {"server_song_id": p.start_id},
+        "services": p.services,
+        "notes": p.notes,
+        "artists": {k: dataclasses.asdict(a) | {"unordered": sorted(a.unordered)} for k, a in p.artists.items()},
+        "songs": [dataclasses.asdict(s) for s in p.songs.values()],
+    }
 
 
 def _radio_json(run, seed):
@@ -636,6 +649,7 @@ def main(argv=None):
     p.add_argument("--artists", type=int, metavar="N", help="also show the N closest artists and their scores")
     p.add_argument("--explain", action="store_true", help="show each song's scores")
     p.add_argument("--seed", type=int, help="repeat a run's luck")
+    p.add_argument("--gathered", action="store_true", help="print all it can choose from instead, as JSON")
     p.add_argument("--fresh", action="store_true", help="ask the services again (else their answers last 6 hours)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_radio)

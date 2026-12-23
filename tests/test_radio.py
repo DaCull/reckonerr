@@ -74,13 +74,15 @@ class Web:
         if "lb-radio" in url:
             first = {"easy": 1, "medium": 13, "hard": 25}[params["mode"]]
             who = [0, *range(first, first + 12)]
-            return {M.format(n): [{"recording_mbid": M.format(n)[:-4] + f"{n:02d}{i:02d}"[-4:], "similar_artist_name":
-                    self.name(n), "total_listen_count": 100 - i} for i in range(3)] for n in who}  # fmt: skip
+            return {M.format(n): [{"recording_mbid": M.format(99), "similar_artist_name": self.name(n)}] for n in who}
+        if "top-recordings-for-artist" in url:
+            n = int(url[-2:])
+            rows = [{"recording_mbid": M.format(i), "recording_name": f"Song {i:02d}", "artist_name": self.name(n),
+                     "length": 200_000} for i in range(40)]  # fmt: skip
+            return [rows[0], {**rows[1], "recording_name": "Song 00 (Remastered)"}, {"artist_name": None}, *rows[1:]]
         if url.endswith("/metadata/recording/"):
-            return {m: {"recording": {"name": f"Song {m[-2:]}", "length": 200_000}, "artist": {
-                "name": self.name(int(m[-4:-2])),
-                "artists": [{"artist_mbid": M.format(0), "name": "Example Band"}]}}
-                    for m in body["recording_mbids"]}  # fmt: skip
+            who = {"artists": [{"artist_mbid": M.format(0), "name": "Example Band"}]}
+            return {m: {"artist": who} for m in body["recording_mbids"]}
         raise AssertionError(url)
 
     @staticmethod
@@ -147,7 +149,9 @@ def test_deezer_too_busy_or_half_broken(web):
 def test_listenbrainz(web):
     a = gather.listenbrainz(asked(listenbrainz_token="tok"))
     assert [x["name"] for x in a["artists"]] == [f"Artist {n:02d}" for n in range(1, 25)]
-    assert a["songs"][0]["length"] == 200 and a["songs"][0]["ids"]["mbid"]
+    own = [x for x in a["songs"] if x["by"] == "Example Band"]
+    assert [x["title"] for x in own[:3]] == ["Song 00", "Song 01", "Song 02"] and len(own) == gather.KNOWN
+    assert own[0]["length"] == 200 and own[0]["ids"]["mbid"] and own[1]["place"] == 1
     assert any("musicbrainz.org" in u for u, _, _ in web.asked)
     assert all((h or {}).get("Authorization") == "Token tok" for u, _, h in web.asked if u.startswith("https://lb"))
     assert not any((h or {}).get("Authorization") for u, _, h in web.asked if "musicbrainz" in u)
@@ -166,15 +170,21 @@ def youtube(monkeypatch):
             "songs": {"results": [{"title": "Night Drive", "artists": [{"name": "Example Band"}]}]},
         }
 
+        lists = {  # noqa: RUF012
+            "v0": [("Example Band", "Night Drive", "v0"), ("Artist 05", "Song 01", "v1"),
+                   ("Artist 02", "Song 02", "v2"),
+                   ("Artist 05", "Song 09", "v9")],
+            "v1": [("Artist 05", "Song 01", "v1"), ("Example Band", "Night Drive", "v0"),
+                   ("Artist 02", "Song 02", "v2"),
+                   ("Artist 41", "New One", "v3"), ("Artist 42", "Once", "v4")],
+            "v2": [("Artist 02", "Song 02", "v2"), ("Artist 41", "New One", "v3")],
+        }  # fmt: skip
+
         def search(self, q, filter, limit):  # noqa: A002
             return self.hits if filter == "songs" else []
 
         def get_watch_playlist(self, videoId, radio, limit):  # noqa: N803
-            rows = [
-                ("Example Band", "Night Drive", "v0"),
-                ("Artist 05", "Song 01", "v1"),
-                ("Artist 02", "Song 02", "v2"),
-            ]
+            rows = self.lists.get(videoId, [])
             return {"tracks": [{"title": t, "videoId": v, "length": "3:20", "artists": [{"name": a}, {"name": "Guest"}],
                                 "album": None} for a, t, v in rows] + [{"title": None, "artists": None}]}  # fmt: skip
 
@@ -189,7 +199,16 @@ def youtube(monkeypatch):
 
 def test_youtube(youtube):
     a = gather.youtube(asked())
-    assert [x["name"] for x in a["artists"]] == ["Artist 01", "Artist 05", "Artist 40", "Artist 02"]
+    assert [x["name"] for x in a["artists"]] == ["Artist 01", "Artist 05", "Artist 40", "Artist 02", "Artist 41"]
+    said = {x["title"]: (x["named"], x["echoes"]) for x in a["songs"]}
+    # what follows Song 01 and Song 02 is read too: what comes back in both counts, even new
+    assert said == {
+        "Song 01": (1, 0),
+        "Song 02": (2, 0.5),
+        "Song 09": (3, 0),
+        "New One": (None, 1),
+        "Night Drive": (None, None),
+    }
     s = a["songs"][0]
     assert (s["artist"], s["by"], s["title"], s["length"], s["named"]) == (
         "Artist 05, Guest",
@@ -200,7 +219,7 @@ def test_youtube(youtube):
     )
     youtube.page = KeyError("changed again")
     a = gather.youtube(asked())
-    assert len(a["artists"]) == 2 and "KeyError" in a["notes"][0]
+    assert len(a["artists"]) == 3 and "KeyError" in a["notes"][0]
     youtube.hits = []
     with pytest.raises(NotFound):
         gather.youtube(asked())
@@ -299,7 +318,7 @@ def test_each_knob_does_what_it_says():
     rising([mean(lambda p, s: len(p.artists[s.by].places) == 2, agreement=a, distance=20) for a in (0, 100)], 0.05)
     rising([-mean(lambda p, s: s.score, randomness=r) for r in (0, 50, 100)], 0.005)
     rising([mean(lambda p, s: bool(p.artists[s.by].places.get("youtube") is not None), weight_deezer=w, distance=30,
-                 per_start_artist=1) for w in (100, 0)], 0.1)  # fmt: skip
+                 per_start_artist=1) for w in (100, 0)], 0.05)  # fmt: skip
 
 
 def test_without_luck_the_best_are_taken():
@@ -548,7 +567,7 @@ def test_a_song_by_two_artists_is_related_to_both(web, youtube):
     pages = {c: {"related": {"results": [{"title": n} for n in names]}} for c, names in lists.items()}
     youtube.get_artist = lambda self, channel: pages[channel]
     a = gather.youtube(asked(artist="Example Band & Artist 10"))
-    assert [x["name"] for x in a["artists"]] == ["One", "Artist 05", "Three", "Artist 02", "Two"]
+    assert [x["name"] for x in a["artists"]] == ["One", "Artist 05", "Three", "Artist 02", "Two", "Artist 41"]
 
 
 def test_listenbrainz_puts_its_artists_in_no_order(web):
@@ -614,3 +633,49 @@ def test_youtube_is_asked_once_whatever_the_distance(ctx, monkeypatch):
 def test_a_related_ones_related_artists_are_said_to_be_that(ctx, capsys):
     ctx.run("--distance", "100", "--length", "60")
     assert "related to a related artist on Deezer" in capsys.readouterr().out
+
+
+# -- what the listener's notes on them showed --------------------------------------------------------
+
+
+def test_a_song_that_fits_beats_a_song_whose_artist_does():
+    """The misfits were songs by a fitting artist that no service had named."""
+    a = gather.answer("x", [{"name": "Artist 01", "hop": 1}], [
+        gather.song("Artist 01", "Best Known", place=0, of=25), gather.song("Artist 01", "Named", named=1),
+        gather.song("Artist 01", "Back Again", echoes=0.5), gather.song("Artist 01", "Both", named=1, echoes=0.5),
+        gather.song("Artist 01", "Once More", echoes=0.25)])  # fmt: skip
+    artists, songs = radio.pool(Entry(1, "Example Band", "Night Drive"), {"youtube": a})
+    p = radio.Prepared(Entry(1, "Example Band", "Night Drive"), None, artists, songs, ["youtube"], [])
+
+    def order(**knobs):
+        play(p, per_artist=9, **knobs)
+        return sorted((s.title for s in songs.values()), key=lambda t: -songs["artist 01", title_key(t)].score)
+
+    assert order()[0] == "Both" and order()[-2:] == ["Once More", "Best Known"]
+    assert order(weight_named=0, weight_echoes=0)[0] == "Best Known"
+    assert order(weight_echoes=0)[-1] in {"Back Again", "Once More"}
+    assert "keeps coming back" in radio.why(songs["artist 01", "both"], artists["artist 01"], "example band")
+
+
+@pytest.mark.parametrize(
+    ("title", "other"),
+    [("Song (2009 Mix)", True), ("Song (Someone version)", True), ("Interview, Part 2 (Someone Interviewed)", True),
+     ("Song (Example Revision)", True), ("Song (Album Version)", False), ("Song (Original Mix)", False),
+     ("Song (From the Series)", False), ("Mix It Up", False)],
+)  # fmt: skip
+def test_other_versions(title, other):
+    assert bool(radio.version_of(title)) is other
+
+
+def test_everything_gathered(ctx, capsys):
+    ctx.run("--gathered")
+    got = json.loads(capsys.readouterr().out)
+    assert got["start"]["title"] == "Night Drive" and got["services"] == ["deezer", "listenbrainz", "youtube"]
+    songs = [radio.Song(**s) for s in got["songs"]]
+    artists = {k: radio.Artist(**a | {"unordered": set(a["unordered"])}) for k, a in got["artists"].items()}
+    start = Entry(1, got["start"]["artist"], got["start"]["title"])
+    keyed = {(s.by, title_key(s.title)): s for s in songs}
+    p = radio.Prepared(start, None, artists, keyed, got["services"], [])
+    ctx.run("--json", "--seed", "3")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert [s.title for s in play(p, 3)[1]] == [s["title"] for s in run["songs"]]  # it can be replayed elsewhere

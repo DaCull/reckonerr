@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from . import __version__, tools
-from .gather import NotFound, artist_key, credited, first_credited, title_key
+from .gather import EXTRA, NotFound, artist_key, credited, first_credited, title_key
 from .sources import Entry
 
 CACHE_S = 6 * 3600  # what the services said is kept this long, to turn knobs without asking again
@@ -38,7 +38,8 @@ class Settings:
     randomness: int = 30  # 0: always the best scores
     agreement: int = 50  # how much more an artist counts that several services relate
     weight_named: int = 100  # a service plays this very song after the starting one
-    weight_familiarity: int = 60
+    weight_echoes: int = 100  # a song that keeps coming back in what's played after those
+    weight_familiarity: int = 40
     weight_taste: int = 60  # your ratings, stars and plays (not with new = ignore)
     avoid_repeats: int = 50  # songs offered to you in the last 30 days
     weight_deezer: int = 100
@@ -75,6 +76,7 @@ class Song:
     length: float | None = None
     ids: dict = field(default_factory=dict)
     named: dict = field(default_factory=dict)  # service -> place in what it plays after the start
+    echoes: dict = field(default_factory=dict)  # service -> how often it keeps coming back, 0-1
     known: float | None = None  # 1: the artist's best known song, 0: the least known one listed
     owned: dict | None = None  # the music server's entry
     recent: bool = False
@@ -94,12 +96,14 @@ class Artist:
 
 VERSIONS = {"live", "remix", "karaoke", "cover", "instrumental", "demo", "acoustic", "tribute", "slowed", "sped",
             "nightcore", "8d", "acapella", "reprise", "rehearsal", "commentary", "skit", "rework", "recorded",
-            "rerecorded", "piano", "orchestral"}  # fmt: skip
+            "rerecorded", "piano", "orchestral", "mix", "version", "revision", "outtake", "session", "sessions",
+            "bootleg", "medley", "interview", "interviewed", "club"}  # fmt: skip
 
 
 def version_of(title):
     """The words that make a title another version: what's in brackets or after a dash."""
-    aside = re.findall(r"[(\[]([^)\]]*)[)\]]", title or "") + re.findall(r"\s-\s(.*)$", title or "")
+    title = EXTRA.sub("", title or "")  # an album version is the plain one
+    aside = re.findall(r"[(\[]([^)\]]*)[)\]]", title) + re.findall(r"\s-\s(.*)$", title)
     return {w for text in aside for w in re.findall(r"\w+", text.casefold())} & VERSIONS
 
 
@@ -155,6 +159,8 @@ def pool(start, gathered):
             found.length = found.length or s["length"]
             if s["named"] is not None:
                 found.named[service] = min(s["named"], found.named.get(service, 10**6))
+            if s.get("echoes"):
+                found.echoes[service] = max(s["echoes"], found.echoes.get(service, 0))
             if place is not None:
                 known = 1 - place / max(1, s["of"])
                 found.known = max(known, found.known or 0)
@@ -192,7 +198,12 @@ def score(song, artist, services, cfg):
     artist is, and whether it was offered lately."""
     weights = {s: getattr(cfg, f"weight_{s}") for s in services}
     named = sum(weights[s] / (1 + p / 25) for s, p in song.named.items()) / max(1, *weights.values())
-    signals = {"named": (min(1.0, named), cfg.weight_named)}
+    most = max(1, *weights.values())
+    echoes = sum(weights[s] * min(1, 2 * e) for s, e in song.echoes.items()) / most  # in half the lists is plenty
+    # two ways to know that the song itself fits, and not only its artist: either will do,
+    # and both together are better still
+    named, echoes = (0.8 * min(1, x) * w / 100 for x, w in ((named, cfg.weight_named), (echoes, cfg.weight_echoes)))
+    signals = {"song": (1 - (1 - named) * (1 - echoes), max(cfg.weight_named, cfg.weight_echoes))}
     # a song on nobody's list of best known ones is most likely a lesser known one
     known = 0.1 if song.known is None else song.known
     signals["familiarity"] = (1 - abs(known - cfg.familiarity / 100), cfg.weight_familiarity)
@@ -295,6 +306,8 @@ def why(song, artist, home):
         out.append(f"related to a related artist on {on}" if artist.hop > 1 else f"artist related on {on}")
     if song.named:
         out.append(f"{' and '.join(SAID[s] for s in sorted(song.named))} would play it next")
+    if any(e > 0.2 for e in song.echoes.values()):
+        out.append("keeps coming back")
     if song.known is not None:
         out.append(
             "one of their best known" if song.known > 0.8 else "well known" if song.known > 0.4 else "lesser known"
@@ -425,7 +438,8 @@ def play(p, settings, seed):
     usable = {}
     for key, s in p.songs.items():
         a = p.artists[s.by]
-        if (a.fit > 0 or s.by == home) and not (settings.new is None and not (s.named or s.known is not None)):
+        said = s.named or s.echoes or s.known is not None  # by a service, and not only in the library
+        if (a.fit > 0 or s.by == home) and (said or settings.new is not None):
             score(s, a, p.services, settings)
             usable[key] = s
     chosen, note = draw(usable, home, settings, seed)

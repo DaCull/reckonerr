@@ -203,7 +203,9 @@ reckonerr radio "Scott Joplin - Maple Leaf Rag" --artists 20 --explain
 
 It asks Deezer, YouTube Music and ListenBrainz which artists go with the starting one and
 which songs they'd play next, and carries on with whichever answer. Artists that several
-of them relate, and closely, score higher. Each song then gets a score from a few signals,
+of them relate, and closely, score higher. Each song then gets a score from a few signals
+(most of all, whether YouTube Music would play that very song next, or keeps returning to
+it further on),
 and songs are drawn at random with the better ones more likely. `--seed` repeats a run's
 luck, so that only what you change is different; `--compare` does that for you. The
 services' answers are kept for six hours, so trying settings is quick (`--fresh` asks
@@ -228,7 +230,8 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `randomness` | 30 | 0: always the best scores |
 | `agreement` | 50 | how much more an artist counts that several services relate |
 | `weight_named` | 100 | a service would play this very song next |
-| `weight_familiarity` | 60 | how much `familiarity` matters |
+| `weight_echoes` | 100 | the song keeps coming back in what's played after those |
+| `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
 | `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |
 | `weight_deezer`, `weight_youtube`, `weight_listenbrainz` | 100 | how much each service counts; 0: it isn't asked |
