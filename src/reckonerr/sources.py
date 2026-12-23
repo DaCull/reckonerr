@@ -1,7 +1,7 @@
 """Playlist sources: files (Exportify CSV, JSPF, M3U, plain text) and ListenBrainz.
 
 Each becomes a Source: a title, a stable key (so re-importing updates the same
-Navidrome playlist) and an ordered list of entries."""
+playlist) and an ordered list of entries. The tools that use these: tools.py."""
 
 import csv
 import io
@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from .util import http_json
 
 MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+LB_ID = re.compile(r"lb:([0-9a-f-]{36})", re.IGNORECASE)
 LB_PLAYLIST = re.compile(r"listenbrainz\.org/playlist/([0-9a-f-]{36})", re.IGNORECASE)
 
 
@@ -26,6 +27,7 @@ class Entry:
     isrc: str | None = None
     mbid: str | None = None
     length: float | None = None  # seconds
+    reason: str | None = None  # why it's in the list, for the listener
 
     @property
     def label(self):
@@ -38,6 +40,8 @@ class Source:
     key: str  # e.g. "lb:<mbid>" or "file:<name>"
     ref: str  # what the user gave
     entries: list = field(default_factory=list)
+    tool: str = ""  # what made the list (tools.py)
+    tool_version: str = ""
 
 
 CREATED_FOR = {  # lb:<kind> -> how ListenBrainz titles them
@@ -47,16 +51,29 @@ CREATED_FOR = {  # lb:<kind> -> how ListenBrainz titles them
 }
 
 
-def load(ref, lb_url="https://api.listenbrainz.org", lb_token="", lb_user=""):
-    """A Source from a file path, a ListenBrainz playlist URL, lb:<playlist mbid>, or
-    lb:weekly-exploration / lb:weekly-jams / lb:daily-jams (the newest one ListenBrainz
-    made for lb_user: a new playlist each time, so the key stays the same)."""
-    kind = ref.strip().lower().removeprefix("lb:") if ref.strip().lower().startswith("lb:") else None
+def is_listenbrainz(ref):
+    ref = ref.strip()
+    return bool(
+        LB_PLAYLIST.search(ref)
+        or LB_ID.fullmatch(ref)
+        or ref.lower().removeprefix("lb:") in CREATED_FOR
+        and ref.lower().startswith("lb:")
+    )
+
+
+def from_listenbrainz(ref, url, token="", user=""):
+    """A ListenBrainz playlist: its URL, lb:<playlist mbid>, or lb:weekly-exploration /
+    lb:weekly-jams / lb:daily-jams (the newest one ListenBrainz made for the user: a new
+    playlist each time, so the key stays the same)."""
+    kind = ref.strip().lower().removeprefix("lb:")
     if kind in CREATED_FOR:
-        return created_for(kind, lb_url, lb_user, ref)
-    m = LB_PLAYLIST.search(ref) or (re.fullmatch(r"lb:([0-9a-f-]{36})", ref.strip(), re.IGNORECASE))
-    if m:
-        return listenbrainz(m.group(1).lower(), lb_url, lb_token, ref)
+        return created_for(kind, url, user, ref)
+    m = LB_PLAYLIST.search(ref) or LB_ID.fullmatch(ref.strip())
+    return listenbrainz(m.group(1).lower(), url, token, ref)
+
+
+def from_file(ref):
+    """An Exportify CSV, JSPF, M3U or text file."""
     if not os.path.isfile(ref):
         raise ValueError(f"no such file: {ref} (or give a ListenBrainz playlist URL)")
     stem, ext = os.path.splitext(os.path.basename(ref))
@@ -189,7 +206,7 @@ def jspf(data):
                 dur / 1000.0 if isinstance(dur, (int, float)) and dur > 0 else None,
             )
         )
-    return pl.get("title") or "", [e for e in out if e.title or e.mbid]
+    return (pl.get("title") or "").strip(), [e for e in out if e.title or e.mbid]
 
 
 def listenbrainz(playlist_mbid, lb_url, token, ref):

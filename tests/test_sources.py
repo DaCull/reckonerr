@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from reckonerr import sources
+from reckonerr import config, sources, tools
 
 # Public-domain recordings and placeholder names only.
 CSV = """Track URI,Track Name,Artist URI(s),Artist Name(s),Album Name,Track Duration (ms),ISRC
@@ -12,10 +12,15 @@ spotify:track:3,,spotify:artist:3,Nobody,,1000,
 """
 
 
+def load(ref, **user):
+    """As an import does it: through the tool, its answer checked."""
+    return tools.make_list(config.Config(), config.User("me", **user), ref)
+
+
 def test_exportify_csv(tmp_path):
     f = tmp_path / "Ragtime Night.csv"
     f.write_text(CSV, encoding="utf-8")
-    src = sources.load(str(f))
+    src = load(str(f))
     assert src.title == "Ragtime Night" and src.key == "file:ragtime night"
     a, b = src.entries
     assert (a.position, a.artist, a.title, a.album, a.isrc, a.length) == (
@@ -36,14 +41,14 @@ def test_m3u_and_text(tmp_path):
         "/music/Example Band/02 - Example Band - Night Drive.mp3\n",
         encoding="utf-8",
     )
-    e = sources.load(str(m)).entries
+    e = load(str(m)).entries
     assert [(x.artist, x.title, x.length) for x in e] == [
         ("Scott Joplin", "Maple Leaf Rag", 190.0),
         ("Example Band", "Night Drive", None),
     ]
     t = tmp_path / "wanted.txt"
     t.write_text("# a comment\nScott Joplin - The Entertainer\nnot a track\n", encoding="utf-8")
-    assert [x.title for x in sources.load(str(t)).entries] == ["The Entertainer"]
+    assert [x.title for x in load(str(t)).entries] == ["The Entertainer"]
 
 
 def test_jspf(tmp_path):
@@ -62,7 +67,7 @@ def test_jspf(tmp_path):
     }
     f = tmp_path / "x.jspf"
     f.write_text(json.dumps(data))
-    src = sources.load(str(f))
+    src = load(str(f))
     assert src.title == "Rags" and src.entries[0].mbid == "aaaaaaaa-0000-0000-0000-000000000001"
 
 
@@ -75,23 +80,21 @@ def test_listenbrainz_ref(monkeypatch):
 
     monkeypatch.setattr(sources, "http_json", fake)
     pid = "bbbbbbbb-1111-2222-3333-444444444444"
-    src = sources.load(f"https://listenbrainz.org/playlist/{pid}/", lb_token="tok")
+    src = load(f"https://listenbrainz.org/playlist/{pid}/", listenbrainz_token="tok")
     assert src.key == f"lb:{pid}" and src.title == "Weekly"
     assert seen["url"].endswith(f"/1/playlist/{pid}") and seen["headers"] == {"Authorization": "Token tok"}
 
 
 def test_bad_inputs(tmp_path):
     with pytest.raises(ValueError):
-        sources.load(str(tmp_path / "missing.csv"))
+        load(str(tmp_path / "missing.csv"))
     f = tmp_path / "empty.txt"
     f.write_text("nothing here\n")
     with pytest.raises(ValueError):
-        sources.load(str(f))
+        load(str(f))
 
 
 def test_import_policy_config(tmp_path):
-    from reckonerr import config
-
     f = tmp_path / "c.toml"
     f.write_text('[import]\nlikely = "fetch"\nname_only = "skip"\n[[users]]\nname = "me"\nnavidrome_api_key = "k"\n')
     cfg = config.load(str(f))

@@ -1,0 +1,147 @@
+"""Music servers: where playlists live, and where people listen.
+
+The rest of reckonerr only knows MusicServer. Navidrome is the only one supported and
+tested; another needs a class here and a line in SERVERS. A song is known by the
+server's own ID for it (server_song_id elsewhere), which means nothing on another server."""
+
+from . import __version__
+from .util import HttpError, http_json
+
+# extras a server may have; what needs a missing one is switched off
+PLAYS = "plays"  # how often a user played each song
+RATINGS = "ratings"  # their ratings and stars
+LIBRARIES = "libraries"  # separate libraries on one server
+
+
+class MusicServer:
+    """One server, as one user. Playlists are required of every server; `can` names the
+    extras it has."""
+
+    name = "music server"
+    can = frozenset()
+
+    def ping(self):
+        """Raises if the server can't be reached or the key isn't accepted."""
+        raise NotImplementedError
+
+    def username(self):
+        """Whose key this is, or None if the server can't say."""
+        return
+
+    def playlists(self):
+        """[{id, name}] of the playlists this user can see."""
+        raise NotImplementedError
+
+    def playlist_songs(self, playlist_id):
+        """The song IDs in a playlist, in order."""
+        raise NotImplementedError
+
+    def exists(self, playlist_id):
+        return any(p.get("id") == playlist_id for p in self.playlists())
+
+    def song_exists(self, song_id):
+        """Whether the server still has this song (an error is raised, never a False)."""
+        raise NotImplementedError
+
+    def create(self, name, song_ids):
+        """Make a playlist; returns its ID."""
+        raise NotImplementedError
+
+    def replace(self, playlist_id, song_ids):
+        """Make a playlist hold exactly these songs, in order, keeping its ID."""
+        raise NotImplementedError
+
+    def describe(self, playlist_id, comment):
+        """Set a playlist's comment."""
+        raise NotImplementedError
+
+
+class SubsonicError(HttpError):
+    """The server answered, and said no. code: Subsonic's own number (70: not found)."""
+
+    def __init__(self, endpoint, message, code=None):
+        super().__init__(400, endpoint, message)
+        self.code = code
+
+
+NOT_FOUND = 70
+
+
+class Navidrome(MusicServer):
+    """The Subsonic API, as one user (their own API key: Navidrome's Players & API keys)."""
+
+    name = "Navidrome"
+    can = frozenset({PLAYS, RATINGS, LIBRARIES})
+
+    def __init__(self, url, api_key):
+        self.url, self.api_key = url.rstrip("/"), api_key
+
+    def _call(self, endpoint, **params):
+        """Reads are repeated when the server is briefly unwell; changes never are
+        (Subsonic makes changes with GET too, and one may have been carried out
+        although its answer was an error)."""
+        retries = 2 if endpoint.startswith("get") or endpoint in ("ping", "tokenInfo") else 0
+        base = {"apiKey": self.api_key, "v": "1.16.1", "c": f"reckonerr-{__version__}", "f": "json"}
+        data = http_json("GET", f"{self.url}/rest/{endpoint}", params={**base, **params}, retries=retries)
+        resp = (data or {}).get("subsonic-response") or {}
+        if resp.get("status") != "ok":
+            err = resp.get("error") or {}
+            raise SubsonicError(
+                endpoint, f"{self.name}: {err.get('message', 'failed')} ({err.get('code')})", err.get("code")
+            )
+        return resp
+
+    def ping(self):
+        return self._call("ping")
+
+    def username(self):
+        """Whose key this is (OpenSubsonic tokenInfo), or None if the server can't say."""
+        try:
+            return (self._call("tokenInfo").get("tokenInfo") or {}).get("username")
+        except HttpError:
+            return None
+
+    def playlists(self):
+        return (self._call("getPlaylists").get("playlists") or {}).get("playlist") or []
+
+    def playlist_songs(self, playlist_id):
+        pl = self._call("getPlaylist", id=playlist_id).get("playlist") or {}
+        return [s["id"] for s in pl.get("entry") or []]
+
+    def song_exists(self, song_id):
+        try:
+            return bool(self._call("getSong", id=song_id).get("song"))
+        except SubsonicError as e:
+            if e.code == NOT_FOUND:
+                return False
+            raise
+
+    def create(self, name, song_ids):
+        pl = self._call("createPlaylist", name=name, songId=list(song_ids)).get("playlist") or {}
+        if not pl.get("id"):  # going on without it would make another one at every run
+            raise SubsonicError("createPlaylist", f"{self.name} didn't say which playlist it made")
+        return pl["id"]
+
+    def replace(self, playlist_id, song_ids):
+        """Make the playlist hold exactly these songs, in order, keeping its ID (so
+        players that follow it keep it)."""
+        self._call("createPlaylist", playlistId=playlist_id, songId=list(song_ids))
+        if self.playlist_songs(playlist_id) != list(song_ids):
+            # createPlaylist didn't replace the list: clear it, then add in order
+            current = self.playlist_songs(playlist_id)
+            if current:
+                self._call("updatePlaylist", playlistId=playlist_id, songIndexToRemove=list(range(len(current))))
+            if song_ids:
+                self._call("updatePlaylist", playlistId=playlist_id, songIdToAdd=list(song_ids))
+        return playlist_id
+
+    def describe(self, playlist_id, comment):
+        self._call("updatePlaylist", playlistId=playlist_id, comment=comment)
+
+
+SERVERS = {"navidrome": Navidrome}
+
+
+def connect(cfg, user):
+    """The music server, as this user."""
+    return SERVERS["navidrome"](cfg.navidrome.url, user.navidrome_api_key)

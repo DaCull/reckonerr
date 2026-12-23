@@ -7,8 +7,8 @@ import pytest
 from test_hardening import server
 
 from reckonerr import cli, config, importer, sources, subscriptions
-from reckonerr.clients import Navidrome
-from reckonerr.delivery import NavidromePlaylist
+from reckonerr.delivery import ServerPlaylist
+from reckonerr.servers import Navidrome
 from reckonerr.state import State
 from reckonerr.util import HttpError
 
@@ -58,7 +58,7 @@ class Nav:
 
 def test_a_comment_that_fails_doesnt_lose_the_playlist(tmp_path):
     nav, state = Nav(), State(str(tmp_path / "s.db"))
-    delivery = NavidromePlaylist(nav, state, config.User("me"))
+    delivery = ServerPlaylist(nav, state, config.User("me"))
     for _ in range(2):
         delivery.publish("lb:x", "Mine", ["a"], "note")
     assert len(nav.lists) == 1
@@ -75,7 +75,7 @@ def test_a_playlist_made_without_an_id_is_an_error():
 
 def row(n, status="owned", song=None):
     return {"n": n, "entry": {"artist": "Example Band", "title": f"Song {n}"}, "status": status, "why": "",
-            "navidrome_id": song, "skip": False, "confidence": "exact"}  # fmt: skip
+            "server_song_id": song, "skip": False, "confidence": "exact"}  # fmt: skip
 
 
 class Fixed:
@@ -91,7 +91,7 @@ class Fixed:
 def test_songs_without_an_id_dont_empty_the_playlist(tmp_path):
     nav, state = Nav(), State(str(tmp_path / "s.db"))
     nav.describe = lambda *a: None
-    delivery = NavidromePlaylist(nav, state, config.User("me"))
+    delivery = ServerPlaylist(nav, state, config.User("me"))
     delivery.publish("lb:x", "Mine", ["a", "b"], "note")
     p = {"rows": [row(1), row(2)], "source_key": "lb:x", "source_ref": "x", "name": "Mine", "result": None}
     importer.publish(p, delivery, Fixed(), {"1": ["j", 0], "2": ["j", 1]})
@@ -199,7 +199,7 @@ def test_two_processes_making_the_same_playlist_make_one(tmp_path):
     nav.describe = lambda *a: None
     states = [State(str(tmp_path / "s.db")) for _ in range(3)]
     runs = [
-        threading.Thread(target=NavidromePlaylist(nav, s, config.User("me")).publish, args=("lb:x", "Mine", ["a"], "n"))
+        threading.Thread(target=ServerPlaylist(nav, s, config.User("me")).publish, args=("lb:x", "Mine", ["a"], "n"))
         for s in states
     ]
     [t.start() for t in runs]

@@ -1,4 +1,4 @@
-"""The import bot: a playlist from elsewhere, as a Navidrome playlist.
+"""The import bot: a playlist from elsewhere, as a playlist on the music server.
 
 It's the three shared layers in order: availability (plan), fetching (by policy), and
 delivery (the playlist). Unsure tracks can wait in trawlerr's review; `review` answers
@@ -32,9 +32,9 @@ def publish(p, delivery, trawlerr, mapping, skipped_by_policy=(), *, over_limit=
         "over_limit": list(over_limit),  # not asked for: the download limit was reached
         "playlist_id": (p.get("result") or {}).get("playlist_id"),
     }
-    # every song is there, but trawlerr couldn't get Navidrome's IDs for them: that's a
+    # every song is there, but trawlerr couldn't get the music server's IDs for them: that's a
     # hiccup, not an empty playlist
-    unfound = any(t["state"] in ("in_library", "fetched") and not t.get("navidrome_id") for t in current.values())
+    unfound = any(t["state"] in ("in_library", "fetched") and not t.get("server_song_id") for t in current.values())
     # likewise if songs only wait for the download limit: last week's list stays until then
     if ids or (delivery.known(p["source_key"]) and not unfound and not over_limit):  # it follows, even to empty
         note = f"Imported by reckonerr from {p['source_ref']}: {len(ids)} of {len(rows)} tracks."

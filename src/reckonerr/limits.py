@@ -20,7 +20,7 @@ COUNTED = ("fetched", "awaiting_review", "waiting_for_uploader", "queued", "work
 class Allowance:
     """What one run may still ask for. per_run and per_day: a number, or None (no limit)."""
 
-    def __init__(self, state, user, source_key, plan_id, *, per_run, per_day, tool="subscription", now=time.time):
+    def __init__(self, state, user, source_key, plan_id, *, per_run, per_day, tool, now=time.time):
         self.state, self.user, self.source_key, self.plan_id = state, user, source_key, plan_id
         self.per_run, self.per_day, self.tool, self.now = per_run, per_day, tool, now
         self.taken = {}  # row number -> its line in the count

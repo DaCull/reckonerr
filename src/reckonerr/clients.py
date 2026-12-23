@@ -1,11 +1,20 @@
-"""Clients for the two services reckonerr talks to: trawlerr and Navidrome."""
+"""The client for trawlerr. (Music servers: servers.py.)"""
 
 import time
 
-from . import __version__
-from .util import HttpError, http_json
+from .util import http_json
 
 MIN_TRAWLERR = (0, 5, 0)  # blocks per user (the `user` on checks and requests)
+
+# trawlerr says which song a track became by Navidrome's name; reckonerr says server_song_id
+THEIR_SONG_ID, SONG_ID = "navidrome_id", "server_song_id"
+
+
+def _neutral(answer):
+    """trawlerr's word for the music server's song ID, in reckonerr's."""
+    return {SONG_ID if k == THEIR_SONG_ID else k: v for k, v in answer.items()}
+
+
 STALL_S = 3600  # longer than trawlerr's own track timeout (30 minutes)
 
 
@@ -63,7 +72,7 @@ class Trawlerr:
             if v
         }
         self.require_version()
-        return self._get("/api/v1/library/check", params)
+        return _neutral(self._get("/api/v1/library/check", params) or {})
 
     def request(self, tracks, client="reckonerr", review=False, settings=None):
         """settings: review_window (seconds) and on_timeout for the tracks held for review."""
@@ -84,7 +93,8 @@ class Trawlerr:
             raise ValueError(f"trawlerr sent no status for request {job_id}")
         tracks = st.get("tracks") if isinstance(st.get("tracks"), list) else []
         st["tracks"] = [
-            {**t, "state": t.get("state") or "unknown"} if isinstance(t, dict) else {"state": "unknown"} for t in tracks
+            {**_neutral(t), "state": t.get("state") or "unknown"} if isinstance(t, dict) else {"state": "unknown"}
+            for t in tracks
         ]
         st["progress"] = str(st.get("progress") or "")
         return st
@@ -112,65 +122,3 @@ class Trawlerr:
                     f"trawlerr request {job_id} hasn't moved in {stall_s // 60} minutes; try again later"
                 )
             sleep(poll)
-
-
-class Navidrome:
-    """The Subsonic API, as one user (their own API key: Navidrome's Players & API keys)."""
-
-    def __init__(self, url, api_key):
-        self.url, self.api_key = url.rstrip("/"), api_key
-
-    def _call(self, endpoint, **params):
-        """Reads are repeated when the server is briefly unwell; changes never are
-        (Subsonic makes changes with GET too, and one may have been carried out
-        although its answer was an error)."""
-        retries = 2 if endpoint.startswith("get") or endpoint in ("ping", "tokenInfo") else 0
-        base = {"apiKey": self.api_key, "v": "1.16.1", "c": f"reckonerr-{__version__}", "f": "json"}
-        data = http_json("GET", f"{self.url}/rest/{endpoint}", params={**base, **params}, retries=retries)
-        resp = (data or {}).get("subsonic-response") or {}
-        if resp.get("status") != "ok":
-            err = resp.get("error") or {}
-            raise HttpError(400, endpoint, f"Navidrome: {err.get('message', 'failed')} ({err.get('code')})")
-        return resp
-
-    def ping(self):
-        return self._call("ping")
-
-    def username(self):
-        """Whose key this is (OpenSubsonic tokenInfo), or None if the server can't say."""
-        try:
-            return (self._call("tokenInfo").get("tokenInfo") or {}).get("username")
-        except HttpError:
-            return None
-
-    def playlists(self):
-        return (self._call("getPlaylists").get("playlists") or {}).get("playlist") or []
-
-    def playlist_songs(self, playlist_id):
-        pl = self._call("getPlaylist", id=playlist_id).get("playlist") or {}
-        return [s["id"] for s in pl.get("entry") or []]
-
-    def exists(self, playlist_id):
-        return any(p.get("id") == playlist_id for p in self.playlists())
-
-    def create(self, name, song_ids):
-        pl = self._call("createPlaylist", name=name, songId=list(song_ids)).get("playlist") or {}
-        if not pl.get("id"):  # going on without it would make another one at every run
-            raise HttpError(400, "createPlaylist", "Navidrome didn't say which playlist it made")
-        return pl["id"]
-
-    def replace(self, playlist_id, song_ids):
-        """Make the playlist hold exactly these songs, in order, keeping its ID (so
-        players that follow it keep it)."""
-        self._call("createPlaylist", playlistId=playlist_id, songId=list(song_ids))
-        if self.playlist_songs(playlist_id) != list(song_ids):
-            # createPlaylist didn't replace the list: clear it, then add in order
-            current = self.playlist_songs(playlist_id)
-            if current:
-                self._call("updatePlaylist", playlistId=playlist_id, songIndexToRemove=list(range(len(current))))
-            if song_ids:
-                self._call("updatePlaylist", playlistId=playlist_id, songIdToAdd=list(song_ids))
-        return playlist_id
-
-    def describe(self, playlist_id, comment):
-        self._call("updatePlaylist", playlistId=playlist_id, comment=comment)

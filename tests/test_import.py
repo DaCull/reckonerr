@@ -230,7 +230,7 @@ def test_plan_then_apply(env, capsys, monkeypatch):
     p = json.loads(capsys.readouterr().out)
     rows = {r["n"]: r for r in p["rows"]}
     assert (rows[1]["status"], rows[1]["confidence"]) == ("fetch", "exact")
-    assert (rows[2]["status"], rows[2]["navidrome_id"]) == ("owned", "nd-2")
+    assert (rows[2]["status"], rows[2]["server_song_id"]) == ("owned", "nd-2")
     assert rows[3]["confidence"] == "name only"
     assert rows[4]["confidence"] == "doubtful" and "5:20 vs 3:20" in rows[4]["why"]
     assert t_state["requests"] == []  # planning downloads nothing
@@ -311,7 +311,7 @@ def test_subscription_sync_and_schedule(env, capsys):
     clock = [1_000_000.0]
 
     def run():
-        subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, now=lambda: clock[0])
+        subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.server, now=lambda: clock[0])
 
     run()
     first = t_state["requests"][-1]
@@ -341,7 +341,7 @@ def test_subscription_sync_and_schedule(env, capsys):
 
 
 def test_created_for_follows_the_newest(monkeypatch):
-    from reckonerr import sources
+    from reckonerr import config, sources, tools
 
     def fake(method, url, params=None, headers=None, **kw):
         if url.endswith("/playlists/createdfor"):
@@ -372,11 +372,11 @@ def test_created_for_follows_the_newest(monkeypatch):
         return {"playlist": {"title": "x", "track": [{"title": "Maple Leaf Rag", "creator": "Scott Joplin"}]}}
 
     monkeypatch.setattr(sources, "http_json", fake)
-    src = sources.load("lb:weekly-exploration", lb_user="me")
+    src = tools.make_list(config.Config(), config.User("me", listenbrainz_user="me"), "lb:weekly-exploration")
     assert src.key == "lb:me:weekly-exploration" and src.title == "Weekly Exploration"
     assert src.entries[0].title == "Maple Leaf Rag"
     with pytest.raises(ValueError):
-        sources.load("lb:weekly-exploration")  # no listenbrainz_user
+        tools.make_list(config.Config(), config.User("me"), "lb:weekly-exploration")  # no listenbrainz_user
 
 
 def test_fetch_progress_is_brief(capsys):

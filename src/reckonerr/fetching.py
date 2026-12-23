@@ -50,7 +50,7 @@ def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, ca
     mapping = {str(n): list(v) for n, v in carry.items()}
     over = []
     if allowance:
-        # songs that are there but have no Navidrome ID yet cost no download
+        # songs that are there but have no song ID yet cost no download
         fits = allowance.take([r for r, _ in send if r["status"] == "fetch"])
         over = [r for r, _ in send if r["status"] == "fetch" and r["n"] not in fits]
         if any(r.get("unchecked") for r in over):
@@ -102,7 +102,7 @@ def outcome(rows, current, left_out=()):
             why = (t or {}).get("reason") or r["why"]
             blocked.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
             continue
-        song = r.get("navidrome_id") if t is None else t.get("navidrome_id")
+        song = r.get("server_song_id") if t is None else t.get("server_song_id")
         if song:
             ids.append(song)
             if t and t["state"] == "fetched":
@@ -112,6 +112,6 @@ def outcome(rows, current, left_out=()):
         elif t and t["state"] == "waiting_for_uploader":
             uploading.append(r["n"])
         else:
-            why = (t or {}).get("reason") or (t or {}).get("state") or "no Navidrome ID"
+            why = (t or {}).get("reason") or (t or {}).get("state") or "no song ID from the music server"
             missing.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
     return ids, fetched, missing, waiting, uploading, blocked

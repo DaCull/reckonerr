@@ -1,4 +1,4 @@
-"""What reckonerr remembers: plans, and which Navidrome playlist each source became."""
+"""What reckonerr remembers: plans, and which playlist each source became."""
 
 import contextlib
 import fcntl
@@ -42,6 +42,20 @@ CREATE INDEX IF NOT EXISTS downloads_user ON downloads (user, at);
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
+
+
+def _pack(rows):
+    """A plan's rows as they're stored: with the song ID under the name every version
+    before 0.9 reads, so going back to one doesn't lose songs from a playlist."""
+    return json.dumps([_renamed(r, "server_song_id", "navidrome_id") for r in rows])
+
+
+def _unpack(text):
+    return [_renamed(r, "navidrome_id", "server_song_id") for r in json.loads(text)]
+
+
+def _renamed(row, old, new):
+    return {new if k == old else k: v for k, v in row.items()}
 
 
 class State:
@@ -130,7 +144,7 @@ class State:
         plan_id = uuid.uuid4().hex[:8]
         self._exec(
             "INSERT INTO plans (id, user, source_key, source_ref, name, created, rows) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (plan_id, user, source.key, source.ref, name, time.time(), json.dumps(rows)),
+            (plan_id, user, source.key, source.ref, name, time.time(), _pack(rows)),
         )
         return plan_id
 
@@ -141,7 +155,7 @@ class State:
             (plan_id,),
         )
         if p:
-            p["rows"] = json.loads(p["rows"])
+            p["rows"] = _unpack(p["rows"])
             p["result"] = json.loads(p["result"]) if p["result"] else None
         return p
 
@@ -153,7 +167,7 @@ class State:
             (user, source_key, before or ""),
         )
         if p:
-            p["rows"] = json.loads(p["rows"])
+            p["rows"] = _unpack(p["rows"])
             p["result"] = json.loads(p["result"]) if p["result"] else None
         return p
 
@@ -167,7 +181,7 @@ class State:
         else:
             self._exec(
                 "UPDATE plans SET applied = ?, result = ?, rows = ?, trawlerr_request = ? WHERE id = ?",
-                (time.time(), json.dumps(result), json.dumps(rows), request, plan_id),
+                (time.time(), json.dumps(result), _pack(rows), request, plan_id),
             )
         p = self._one("SELECT user, source_key FROM plans WHERE id = ?", (plan_id,))
         if p:

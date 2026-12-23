@@ -8,9 +8,9 @@ every hour."""
 import logging
 import time
 
-from . import importer, sources
+from . import importer, tools
 from .availability import ready
-from .delivery import NavidromePlaylist
+from .delivery import ServerPlaylist
 from .limits import Allowance
 
 log = logging.getLogger("reckonerr")
@@ -37,7 +37,7 @@ def policy_for(cfg, sub):
 label = importer.label
 
 
-def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=lambda st: None, slot=None, limited=True):
+def sync(cfg, trawlerr, state, server_for, sub, *, now=time.time, progress=lambda st: None, slot=None, limited=True):
     """One run of one subscription; returns (plan, result). limited=False: without the
     download limit. Running if another run (the
     schedule, or one started by hand) is at it."""
@@ -46,22 +46,24 @@ def sync(cfg, trawlerr, state, navidrome_for, sub, *, now=time.time, progress=la
         if not mine:
             raise Running(f"{sub.label} is being synced for {user.name} already")
         return _sync(
-            cfg, trawlerr, state, navidrome_for, sub, user=user, now=now, progress=progress, slot=slot, limited=limited
+            cfg, trawlerr, state, server_for, sub, user=user, now=now, progress=progress, slot=slot, limited=limited
         )
 
 
-def _sync(cfg, trawlerr, state, navidrome_for, sub, *, user, now, progress, slot, limited):
-    src = sources.load(sub.source, cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
+def _sync(cfg, trawlerr, state, server_for, sub, *, user, now, progress, slot, limited):
+    src = tools.make_list(cfg, user, sub.source)
     name = sub.name or src.title
     rows = importer.plan(src, trawlerr, user=user.name)
     plan_id = state.save_plan(user.name, src, name, rows)
     p = state.plan(plan_id)
     t = now()
     skip = {r["n"] for r in rows if not ready(r) and state.recent_miss(user.name, src.key, label(r), t, MISS_RETRY_S)}
-    delivery = NavidromePlaylist(navidrome_for(user), state, user)
+    delivery = ServerPlaylist(server_for(user), state, user)
     per_run, per_day = cfg.downloads_for(sub)
     allowance = (
-        Allowance(state, user.name, src.key, plan_id, per_run=per_run, per_day=per_day, now=now) if limited else None
+        Allowance(state, user.name, src.key, plan_id, per_run=per_run, per_day=per_day, tool=src.tool, now=now)
+        if limited
+        else None
     )
     result = importer.apply(
         p,
@@ -133,7 +135,7 @@ def due(cfg, state, now):
             yield sub, last_run  # a failed run again, or songs over the limit: the schedule stays as it was
 
 
-def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
+def run_due(cfg, trawlerr, state, server_for, now=time.time, *, stop=None):
     """Run every subscription that's due; errors are logged, and a failed run is tried
     again hourly a few times before it waits for its next turn. Stops between subscriptions
     once `stop` (an Event) is set."""
@@ -142,7 +144,7 @@ def run_due(cfg, trawlerr, state, navidrome_for, now=time.time, *, stop=None):
             return
         user = cfg.user(sub.user or None)  # due() only yields subscriptions with a user
         try:
-            p, result = sync(cfg, trawlerr, state, navidrome_for, sub, now=now, slot=at)
+            p, result = sync(cfg, trawlerr, state, server_for, sub, now=now, slot=at)
             log.info("synced %s for %s: %s", sub.label, user.name, state.last_sync(key_of(sub, user))["summary"])
             if result["waiting"]:
                 log.info("  %d tracks wait for review: reckonerr import review %s", len(result["waiting"]), p["id"])

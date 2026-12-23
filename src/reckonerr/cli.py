@@ -12,10 +12,10 @@ import sys
 import threading
 import time
 
-from . import __version__, config, fetching, importer, sources, subscriptions
+from . import __version__, config, fetching, importer, servers, subscriptions, tools
 from .availability import mmss
-from .clients import Navidrome, Trawlerr
-from .delivery import NavidromePlaylist
+from .clients import Trawlerr
+from .delivery import ServerPlaylist
 from .limits import DAY_S
 from .state import State
 from .util import HttpError
@@ -44,8 +44,8 @@ class Ctx:
                 raise ValueError(f"can't open {self.cfg.state.database}: {e}") from None
         return self._state
 
-    def navidrome(self, user):
-        return Navidrome(self.cfg.navidrome.url, user.navidrome_api_key)
+    def server(self, user):
+        return servers.connect(self.cfg, user)
 
 
 def _progress_plan(i, n, row):
@@ -81,7 +81,7 @@ def _progress_fetch(step=10):
 
 def cmd_plan(ctx, args, report=True):
     user = ctx.cfg.user(args.user)
-    src = sources.load(args.source, ctx.cfg.listenbrainz.url, user.listenbrainz_token, user.listenbrainz_user)
+    src = tools.make_list(ctx.cfg, user, args.source)
     name = args.name or src.title
     print(f'planning "{name}" ({len(src.entries)} tracks); nothing is downloaded yet', file=sys.stderr)
     rows = importer.plan(src, ctx.trawlerr, _progress_plan, user=user.name)
@@ -102,7 +102,7 @@ def cmd_show(ctx, args):
 
 
 def _delivery(ctx, user):
-    return NavidromePlaylist(ctx.navidrome(user), ctx.state, user)
+    return ServerPlaylist(ctx.server(user), ctx.state, user)
 
 
 def _apply(ctx, p, skip, as_json, policy):
@@ -225,9 +225,9 @@ def cmd_check_config(ctx, _args):
         bad.append("trawlerr")
     for u in ctx.cfg.users:
         try:
-            nav = ctx.navidrome(u)
-            nav.ping()
-            who = nav.username()
+            server = ctx.server(u)
+            server.ping()
+            who = server.username()
             print(f"navidrome: key for {u.name} works" + (f" (Navidrome user {who})" if who else ""))
         except Exception as e:  # noqa: BLE001
             print(f"navidrome: key for {u.name} failed ({e})")
@@ -248,7 +248,7 @@ def cmd_serve(ctx, args):
         while not stop.is_set():
             if ctx.cfg.subscriptions:
                 try:
-                    subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.navidrome, stop=stop)
+                    subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.server, stop=stop)
                 except Exception:  # noqa: BLE001 - keep serving; the next tick tries again
                     log.exception("running subscriptions failed")
             stop.wait(args.tick)
@@ -273,7 +273,7 @@ def cmd_sync(ctx, args):
                 ctx.cfg,
                 ctx.trawlerr,
                 ctx.state,
-                ctx.navidrome,
+                ctx.server,
                 sub,
                 progress=_progress_fetch(),
                 limited=not args.no_limit,

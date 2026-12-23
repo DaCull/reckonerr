@@ -19,7 +19,7 @@ def classify(entry, found):
         "n": entry.position,
         "entry": asdict(entry),
         "recording": rec or None,
-        "navidrome_id": (found or {}).get("navidrome_id"),
+        "server_song_id": (found or {}).get("server_song_id"),
         "skip": False,
     }
     how = rec.get("identified_by")
@@ -42,7 +42,7 @@ def classify(entry, found):
     owned = bool((found or {}).get("in_library"))
     row.update(status="owned" if owned else "fetch", confidence=confidence, why=why)
     if (found or {}).get("blocked"):  # left out of this user's playlists, even if someone keeps it
-        row.update(status="blocked", navidrome_id=None, why=found.get("blocked_reason") or "blocked")
+        row.update(status="blocked", server_song_id=None, why=found.get("blocked_reason") or "blocked")
     return row
 
 
@@ -57,7 +57,7 @@ def resolve(entries, trawlerr, progress=lambda i, n, row: None, user=None):
                 "n": entry.position,
                 "entry": asdict(entry),
                 "recording": None,
-                "navidrome_id": None,
+                "server_song_id": None,
                 "skip": False,
                 "unchecked": True,  # it may well be there already
                 "status": "fetch",
@@ -70,5 +70,5 @@ def resolve(entries, trawlerr, progress=lambda i, n, row: None, user=None):
 
 
 def ready(row):
-    """Already playable: owned, with a Navidrome ID."""
-    return row["status"] == "owned" and bool(row.get("navidrome_id"))
+    """Already playable: owned, with the music server's ID for it."""
+    return row["status"] == "owned" and bool(row.get("server_song_id"))

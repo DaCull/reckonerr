@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.8, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.9, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -21,7 +21,7 @@ yourself whether to trust it with yours.
 
 If you do know what you're doing, a review would be very much appreciated, whether
 it's one function or the whole design. The places where a mistake would hurt most are
-the API clients (`clients.py`, `util.py`), the scheduler (`subscriptions.py`)
+the API clients (`clients.py`, `servers.py`, `util.py`), the scheduler (`subscriptions.py`)
 and how playlists get replaced (`delivery.py`). Please open an issue or a pull request; blunt is
 fine. For security problems, see [SECURITY.md](SECURITY.md).
 
@@ -151,7 +151,16 @@ Imports you start yourself (`import apply`, `import run`) aren't limited or coun
 Three layers, shared by every bot to come: **availability** (which recording a
 wanted track is, whether it's already playable, how sure the match is),
 **fetching** (asking trawlerr, by policy) and **delivery** (where the tracks end up:
-a Navidrome playlist today, a live session queue later).
+a playlist on the music server today, a live session queue later).
+
+Lists of songs come from **tools** (`tools.py`): the ListenBrainz one and the file one,
+so far. A tool gets plain data, only what it said it needs, and never a key to Navidrome
+or trawlerr; it returns plain data, which is checked before it's used. It only suggests:
+asking for songs and writing playlists is the core's job. This interface is internal and
+will change while more tools are added.
+
+Everything about the **music server** is behind one class (`servers.py`). Navidrome is the
+only server supported and tested. Others that speak OpenSubsonic could be added there.
 
 ## Users
 

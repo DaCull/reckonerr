@@ -7,7 +7,7 @@ import urllib.error
 
 import pytest
 
-from reckonerr import cli, config, limits, sources, subscriptions
+from reckonerr import cli, config, limits, subscriptions, tools
 from reckonerr.sources import Entry, Source
 from reckonerr.state import LAYOUT, SCHEMA, State
 from reckonerr.util import HttpError
@@ -26,7 +26,7 @@ class Trawlerr:
         if self.check_down:
             raise self.check_down
         song = self.owned.get(entry.title)
-        return {"in_library": bool(song), "navidrome_id": song}
+        return {"in_library": bool(song), "server_song_id": song}
 
     def request(self, tracks, settings=None):
         if self.down:
@@ -40,7 +40,7 @@ class Trawlerr:
     def status(self, job):
         return {
             "tracks": [
-                {"state": self.states.get(t, "fetched"), "navidrome_id": self.owned.get(t)} for t in self.jobs[job]
+                {"state": self.states.get(t, "fetched"), "server_song_id": self.owned.get(t)} for t in self.jobs[job]
             ]
         }
 
@@ -80,9 +80,9 @@ class World:
         self.trawlerr, self.nav, self.t = Trawlerr(), Nav(), 10**9
         self.lists = {}
         monkeypatch.setattr(
-            sources,
-            "load",
-            lambda ref, *a: Source(
+            tools,
+            "make_list",
+            lambda cfg, user, ref: Source(
                 ref, ref, ref, [Entry(i, "Example Band", t) for i, t in enumerate(self.lists[ref], 1)]
             ),
         )
@@ -231,7 +231,7 @@ def test_two_runs_cant_both_have_the_last_places(tmp_path):
     got, start = [], threading.Barrier(len(states))
 
     def run(state, i):
-        a = limits.Allowance(state, "me", f"list{i}", None, per_run=50, per_day=100, now=lambda: 10**9)
+        a = limits.Allowance(state, "me", f"list{i}", None, per_run=50, per_day=100, tool="t", now=lambda: 10**9)
         start.wait()
         got.append(len(a.take([{"n": n} for n in range(40)])))
 
@@ -246,7 +246,9 @@ def test_the_command_shows_what_is_used(tmp_path, capsys):
         f'[state]\ndatabase = "{tmp_path}/s.db"\n[limits]\ndownloads_per_day = 3\n[[users]]\nname = "me"\n'
         '[[users]]\nname = "other"\ndownloads_per_day = "unlimited"\n'
     )
-    limits.Allowance(State(f"{tmp_path}/s.db"), "me", "a", None, per_run=None, per_day=3).take([{"n": 1}, {"n": 2}])
+    limits.Allowance(State(f"{tmp_path}/s.db"), "me", "a", None, per_run=None, per_day=3, tool="t").take(
+        [{"n": 1}, {"n": 2}]
+    )
     cli.main(["--config", str(tmp_path / "c.toml"), "limits"])
     out = capsys.readouterr().out
     assert "me: 2 of 3 " in out and "other: 0 of unlimited " in out
