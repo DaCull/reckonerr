@@ -66,7 +66,7 @@ def test_a_song_of_yours_the_source_lists_for_a_while(keeping):
     assert keeping.songs == ["new", "a1"]  # once
     keeping.lists["a"] = ["a1"]
     keeping.tick(DAY)
-    assert keeping.songs == ["a1", "new"] or keeping.songs == ["new", "a1"]
+    assert sorted(keeping.songs) == ["a1", "new"]
 
 
 def test_a_removed_song_put_back_stays_though_the_source_dropped_it(keeping):

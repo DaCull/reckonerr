@@ -95,7 +95,7 @@ class ServerPlaylist(Delivery):
             if not self._keeps(key):
                 memory.drop_added(user, key)
             try:
-                memory.fill_shelf(user, key, self.server.playlist_entries(playlist_id), songs, kept, self.now())
+                memory.fill_shelf(user, key, self.server.playlist_entries(playlist_id), songs, kept=kept, at=self.now())
             except (HttpError, OSError) as e:  # the songs are in place; the next look starts afresh
                 log.info("reading %s back failed: %s", name, e)
         stamp = time.strftime("%Y-%m-%d", time.localtime(self.now()))

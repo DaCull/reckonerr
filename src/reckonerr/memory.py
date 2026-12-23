@@ -260,7 +260,7 @@ class Memory:
         with self.state.write() as c:
             c.execute("DELETE FROM shelf WHERE user = ? AND source_key = ?", (user, key))
 
-    def fill_shelf(self, user, key, entries, wanted=None, kept=(), at=None):
+    def fill_shelf(self, user, key, entries, wanted=None, *, kept=(), at=None):
         """The shelf as the playlist is now. wanted: (server song ID, song number) pairs
         reckonerr put there, kept: the same for the listener's own; None: not known, so
         everything counts as reckonerr's that isn't noted as the listener's."""
