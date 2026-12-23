@@ -214,7 +214,7 @@ of them relate, and closely, score higher. Each song then gets a score from a fe
 it further on),
 and songs are drawn at random with the better ones more likely. `--seed` repeats a run's
 luck, so that only what you change is different; `--compare` does that for you. The
-services' answers are kept for six hours, so trying settings is quick (`--fresh` asks
+services' answers are kept for six hours (half an hour if part of one was missing), so trying settings is quick (`--fresh` asks
 again), and then deleted.
 
 Live and other versions, and Christmas songs, are left out unless the starting song is one.
@@ -237,6 +237,7 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `agreement` | 50 | how much more an artist counts that several services relate |
 | `weight_named` | 100 | a service would play this very song next |
 | `weight_echoes` | 100 | the song keeps coming back in what's played after those |
+| `artist_only` | 35 | how much a song still counts that no service named, only its artist; raise it for more deep cuts, 0 leaves such songs out |
 | `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
 | `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |

@@ -128,7 +128,11 @@ class Several:
             return None
 
     def notes(self):
-        return [f"{self.failed} {self.what} couldn't be read ({type(self.last).__name__})"] if self.failed else []
+        if not self.failed:
+            return []
+        code = getattr(self.last, "status", None)
+        why = f"HTTP {code}" if code else type(self.last).__name__
+        return [f"{self.failed} {self.what} couldn't be read ({why})"]
 
 
 # -- Deezer ------------------------------------------------------------------------------------

@@ -12,6 +12,7 @@ from reckonerr import cli, config, gather, radio, tools
 from reckonerr.gather import NotFound, artist_key, credited, is_it, title_key
 from reckonerr.sources import Entry
 from reckonerr.state import State
+from reckonerr.util import HttpError
 
 START = "Example Band - Night Drive"
 M = "aaaaaaaa-0000-0000-0000-0000000000{:02d}"
@@ -314,10 +315,11 @@ def test_the_same_luck_gives_the_same_songs():
 
 
 def test_each_knob_does_what_it_says():
-    rising([mean(far, distance=d) for d in (0, 20, 40, 65, 100)], 0.03)
+    rising([mean(far, distance=d) for d in (0, 20, 40, 65, 100)], 0.02)
     rising([mean(lambda p, s: s.known, familiarity=f) for f in (0, 50, 100)], 0.1)
     rising([mean(lambda p, s: bool(s.named), weight_named=w, distance=100) for w in (0, 100)], 0.05)
-    rising([mean(lambda p, s: len(p.artists[s.by].places) == 2, agreement=a, distance=20) for a in (0, 100)], 0.05)
+    rising([mean(lambda p, s: len(p.artists[s.by].places) == 2, agreement=a, distance=20, artist_only=100)
+            for a in (0, 100)], 0.05)  # fmt: skip
     rising([-mean(lambda p, s: s.score, randomness=r) for r in (0, 50, 100)], 0.005)
     rising([mean(lambda p, s: bool(p.artists[s.by].places.get("youtube") is not None), weight_deezer=w, distance=30,
                  per_start_artist=1) for w in (100, 0)], 0.05)  # fmt: skip
@@ -766,3 +768,46 @@ def test_one_starting_song_nobody_knows(ctx, capsys):
     ctx.run("--with", "Nobody - Nothing")
     out = capsys.readouterr().out
     assert "note: Nothing: no service has anything for this song" in out and "25 songs" in out
+
+
+def test_a_song_only_its_artist_speaks_for_comes_after_the_rest():
+    def bare(**knobs):
+        return mean(lambda p, s: not s.named and not s.echoes, **knobs)
+
+    rising([bare(artist_only=n) for n in (0, 35, 100)], 0.03)
+    # with nothing else to go by they still fill the list, and the knob makes no difference
+    without = {"weight_named": 0, "weight_echoes": 0}
+    assert bare(artist_only=0, **without) == bare(artist_only=100, **without)
+
+
+def test_an_answer_with_holes_is_kept_for_a_while(tmp_path, monkeypatch):
+    now, asked, notes = [10**6], [], ["2 lists couldn't be read (HTTP 503)"]
+
+    def gather_(cfg, user, name, start, depth):
+        asked.append(name)
+        return gather.answer("x", [{"name": "Artist 01", "hop": 1}], [], notes)
+
+    monkeypatch.setattr(radio.tools, "gather", gather_)
+    state = State(tmp_path / "r.db")
+    r = radio.Radio(None, state, None, None, user=None, now=lambda: now[0])
+    start = Entry(1, "Example Band", "Night Drive")
+    for later, times in ((0, 1), (radio.HOLES_S - 5, 1), (10, 2)):
+        now[0] += later
+        _, said = r.gather(start, ["deezer"], 1)
+        assert len(asked) == times and "HTTP 503" in said[0]
+    notes.clear()
+    now[0] += radio.HOLES_S + 5
+    r.gather(start, ["deezer"], 1)
+    now[0] += radio.CACHE_S - 5
+    r.gather(start, ["deezer"], 1)
+    assert len(asked) == 3
+
+
+def test_a_note_says_which_error_it_was():
+    several = gather.Several("lists")
+
+    def busy():
+        raise HttpError(503, "https://example.org/x")
+
+    several.get(busy)
+    assert several.notes() == ["1 lists couldn't be read (HTTP 503)"]

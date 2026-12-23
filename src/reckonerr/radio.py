@@ -19,6 +19,7 @@ from .gather import EXTRA, NotFound, artist_key, credited, first_credited, title
 from .sources import Entry
 
 CACHE_S = 6 * 3600  # what the services said is kept this long, to turn knobs without asking again
+HOLES_S = 1800  # and this long if part of it was missing
 FAR = 60  # from this distance on, related artists' related artists count too
 RECENT_S = 30 * 86400
 MOST_STARTS = 5
@@ -40,6 +41,7 @@ class Settings:
     agreement: int = 50  # how much more an artist counts that several services relate
     weight_named: int = 100  # a service plays this very song after the starting one
     weight_echoes: int = 100  # a song that keeps coming back in what's played after those
+    artist_only: int = 35  # how much a song counts that nothing but its artist speaks for
     weight_familiarity: int = 40
     weight_taste: int = 60  # your ratings, stars and plays (not with new = ignore)
     avoid_repeats: int = 50  # songs offered to you in the last 30 days
@@ -280,6 +282,9 @@ def score(song, artist, services, cfg, starts=1):
     near = math.exp(-artist.far / (0.05 + 2 * d / (1.001 - d)))  # at 100, how far doesn't matter any more
     song.parts = {k: round(x, 2) for k, (x, _) in signals.items()} | {"near": round(near, 2)}
     song.score = near * (0.05 + 0.95 * fits) * (1 - cfg.avoid_repeats / 100 if song.recent else 1)
+    asked = cfg.weight_named or cfg.weight_echoes
+    if asked and not (song.named and cfg.weight_named) and not (song.echoes and cfg.weight_echoes):
+        song.score *= cfg.artist_only / 100  # the artist fits, but this song may be nothing like the start
     return song.score
 
 
@@ -475,8 +480,10 @@ class Radio:
             if name in kept[far]:
                 return kept[far][name]
             got = tools.gather(self.cfg, self.user, name, start, far)
-            if not got["notes"]:  # an answer with holes in it is asked for again
-                self.state.keep_gathered(seed, name, far, got, self.now())
+            # an answer with holes in it is asked for again soon, but not every time: that
+            # would keep a service busy that's busy already
+            kept_for = HOLES_S if got["notes"] else CACHE_S
+            self.state.keep_gathered(seed, name, far, got, self.now() - CACHE_S + kept_for)
             return got
 
         with ThreadPoolExecutor(max(1, len(services))) as workers:
