@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="reckonerr's logo: a record with a compass needle" width="120">
+
 # reckonerr
 
 Playlist bots for a self-hosted music server: they decide *what* to play, and
