@@ -323,7 +323,7 @@ def test_each_knob_does_what_it_says():
             for a in (0, 100)], 0.05)  # fmt: skip
     rising([-mean(lambda p, s: s.score, randomness=r) for r in (0, 50, 100)], 0.005)
     rising([mean(lambda p, s: bool(p.artists[s.by].places.get("youtube") is not None), weight_deezer=w, distance=30,
-                 per_start_artist=1) for w in (100, 0)], 0.05)  # fmt: skip
+                 per_start_artist=1, least=0) for w in (100, 0)], 0.05)  # fmt: skip
 
 
 def test_without_luck_the_best_are_taken():
@@ -354,10 +354,15 @@ def test_the_quota_of_new_songs():
 
 def test_too_few_of_one_kind():
     few = ["artist 02"]
-    _, songs, notes = play(town(few), new=0)
+    _, songs, notes = play(town(few), new=0, least=0)
     assert len(songs) == 2 and "3 of 25 songs" in notes[0]  # shorter, never filled with what isn't owned
-    _, songs, notes = play(town(few), new=50)
+    _, songs, notes = play(town(few), new=50, least=0)
     assert len(songs) == 24 and "only 2 owned songs fit" in notes[0]
+    far = town(["artist 30"])  # owned, but nowhere near as good as what isn't
+    _, songs, notes = play(far, new=50)
+    assert len(songs) == 24 and not any(s.owned for s in songs) and notes[0].startswith("no owned songs fit")
+    _, songs, notes = play(town(), new=None, least=100, randomness=100)
+    assert len(songs) == 24 and not notes  # the bar never leaves too few when either kind will do
     everything = [a for a in town().artists]
     _, songs, notes = play(town(everything), new=100)
     assert songs == [] and "1 of 25" in notes[0]

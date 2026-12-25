@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.16, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.17, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -240,6 +240,8 @@ Live and other versions, and Christmas songs, are left out unless the starting s
 How well a song fits never depends on whether you own it. `--new` is a quota on top:
 `ignore` (the default) doesn't look at the library at all, `local` is only songs you own,
 `new` only songs you don't, `mixed` half and half, and a number is the share of new ones.
+It's a goal, not a promise: a song much worse than the best ones (`least`) isn't used to
+reach it. If you own little that fits, `mixed` has more new songs, and `local` is shorter.
 
 Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for one run with
 `--set name=value`, or for all in `[radio]`. A weight of 0 turns a signal off.
@@ -261,6 +263,7 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `unrelated` | 25 | how much a song counts that no service links to a starting song they know, when only its sound speaks for it |
 | `sound_starts` | 0 | how many owned songs that sound alike are always starting songs too, for half as much (0 to 4). With a style, or if no service knows the starting song, there are four anyway |
 | `artist_only` | 35 | how much a song still counts that no service named, only its artist; raise it for more deep cuts, 0 leaves such songs out |
+| `least` | 50 | how good a song has to be, next to the last one that a list of the very best would need; 0: anything goes to fill the list |
 | `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
 | `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |

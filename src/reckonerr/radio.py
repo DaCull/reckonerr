@@ -57,6 +57,7 @@ class Settings:
     artist_only: int = 35  # how much a song counts that nothing but its artist speaks for
     unrelated: int = 25  # how much one counts that no service links to a starting song they know: only its
     # sound speaks for it, or only a helper (see sound_starts)
+    least: int = 50  # how good a song has to be, next to the last one that a list of the best would need
     weight_familiarity: int = 40
     weight_taste: int = 60  # your ratings, stars and plays (not with new = ignore)
     avoid_repeats: int = 50  # songs offered to you in the last 30 days
@@ -354,10 +355,16 @@ def draw(songs, homes, cfg, seed):
         if s.score > 0:
             chance = -math.log(-math.log(luck(seed, key) or 1e-12))
             scored.append((math.log(s.score) + spread * chance, key, s))
-    scored = [(x, s) for x, _, s in sorted(scored, key=lambda x: (-x[0], x[1]))]
     want, count, taken = max(0, cfg.length - len(homes)), dict.fromkeys(homes, 1), []
     # several starting artists share what one may have; the starting songs count
     own = math.ceil(cfg.per_start_artist / len(homes))
+    # songs far worse than what a list of the best would end with don't fit, whoever has them
+    had, bar = dict(count), 0.0
+    for s in sorted(songs.values(), key=lambda s: -s.score):
+        if sum(had.values()) - len(homes) < want and had.get(s.by, 0) < (own if s.by in homes else cfg.per_artist):
+            had[s.by], bar = had.get(s.by, 0) + 1, s.score
+    bar *= cfg.least / 100
+    scored = [(x, s) for x, _, s in sorted(scored, key=lambda x: (-x[0], x[1])) if s.score >= bar]
 
     def take(some, most):
         got = 0
@@ -386,6 +393,7 @@ def draw(songs, homes, cfg, seed):
                     "owned" if got_ours < want - new else "new"
                 )
                 note += " songs fit, so there are more of the other kind"
+                note = note.replace("only 0 ", "no ", 1)
     if len(taken) < want:
         short = f"{len(taken) + len(homes)} of {cfg.length} songs: nothing else fits these settings"
         note = f"{note}; {short}" if note else short
