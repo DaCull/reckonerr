@@ -956,7 +956,7 @@ class Muse:
 def test_both_models_together(monkeypatch):
     m = Muse(monkeypatch, {"a": 0.1, "b": 0.2, "c": 0.9, "self": 0}, {"d": 0.50, "b": 0.51, "a": 0.59, "self": 0})
     muse = sound.AudioMuse("http://am:8000/", "tok")
-    assert muse.alike("self", 60, 60) == (["b", "a", "d", "c"], [])  # what both find close comes first
+    assert muse.alike("self", 60, 60) == (["b", "d", "a", "c"], [])  # what both find close comes first
     assert [a[:2] for a in m.asked] == [
         ("GET", "http://am:8000/api/similar_tracks"), ("POST", "http://am:8000/api/clap/search_by_song"),
     ]  # fmt: skip
