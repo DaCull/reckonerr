@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.12, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.13, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -207,15 +207,21 @@ mostly know which *artists* go together, so you get the artist's radio and not t
 Add up to four songs that share what you mean (`--with`, once for each). Artists and songs
 that go with more than one of them then come first.
 
+**If Navidrome can tell which songs sound alike**, the radio uses that too, for starting
+songs you own. It needs [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its
+Navidrome plugin; there's nothing to set here. The owned songs that sound most like the
+starting one can be played themselves (with `--new` set to anything but `ignore`), and the
+best two, by other artists, become starting songs as well, for half as much. That way a
+song that no service knows still gets a radio, with songs you don't have yet.
+
 It asks Deezer, YouTube Music and ListenBrainz which artists go with the starting one and
 which songs they'd play next, and carries on with whichever answer. Artists that several
 of them relate, and closely, score higher. Each song then gets a score from a few signals
-(most of all, whether YouTube Music would play that very song next, or keeps returning to
-it further on),
-and songs are drawn at random with the better ones more likely. `--seed` repeats a run's
+(most of all, whether YouTube Music would play that very song next or keeps returning to
+it further on, and whether it sounds alike), and songs are drawn at random with the better ones more likely. `--seed` repeats a run's
 luck, so that only what you change is different; `--compare` does that for you. The
-services' answers are kept for six hours (half an hour if part of one was missing), so trying settings is quick (`--fresh` asks
-again), and then deleted.
+services' answers are kept for six hours (half an hour if part of one was missing), so
+trying settings is quick (`--fresh` asks again), and then deleted.
 
 Live and other versions, and Christmas songs, are left out unless the starting song is one.
 
@@ -237,6 +243,8 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `agreement` | 50 | how much more an artist counts that several services relate |
 | `weight_named` | 100 | a service would play this very song next |
 | `weight_echoes` | 100 | the song keeps coming back in what's played after those |
+| `weight_sound` | 100 | an owned song sounds like the starting one; 0: Navidrome isn't asked |
+| `sound_starts` | 2 | how many of those are starting songs too (0 to 4); each takes about as long to ask about as the first |
 | `artist_only` | 35 | how much a song still counts that no service named, only its artist; raise it for more deep cuts, 0 leaves such songs out |
 | `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |

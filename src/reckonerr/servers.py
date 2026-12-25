@@ -12,6 +12,7 @@ from .util import HttpError, http_json, norm
 PLAYS = "plays"  # how often a user played each song
 RATINGS = "ratings"  # their ratings and stars
 LIBRARIES = "libraries"  # separate libraries on one server
+SOUND = "sound"  # which songs sound alike, if a listener such as AudioMuse-AI is connected to it
 
 
 class MusicServer:
@@ -49,6 +50,11 @@ class MusicServer:
         """The library's songs with this artist in the credit, as playlist_entries has them."""
         raise NotImplementedError
 
+    def sounds_like(self, song_id, count):
+        """The library's songs that sound most like this one, closest first, as
+        playlist_entries has them; None if nothing listens for this server just now."""
+        return
+
     def song_there(self, song_id):
         """Whether this song could be in a playlist: the server has it, and its file isn't
         missing just now. An error is raised, never a False."""
@@ -84,7 +90,7 @@ class Navidrome(MusicServer):
     """The Subsonic API, as one user (their own API key: Navidrome's Players & API keys)."""
 
     name = "Navidrome"
-    can = frozenset({PLAYS, RATINGS, LIBRARIES})
+    can = frozenset({PLAYS, RATINGS, LIBRARIES, SOUND})
 
     def __init__(self, url, api_key):
         self.url, self.api_key = url.rstrip("/"), api_key
@@ -144,6 +150,16 @@ class Navidrome(MusicServer):
         found = self._call("search3", query=query, songCount=MANY_SONGS, artistCount=0, albumCount=0)
         entries = [self._entry(s) for s in (found.get("searchResult3") or {}).get("song") or []]
         return [e for e in entries if credited(artist) & credited(e["artist"])]
+
+    def sounds_like(self, song_id, count):
+        """OpenSubsonic's sonicSimilarity, which a Navidrome plugin answers."""
+        try:
+            found = self._call("getSonicSimilarTracks", id=song_id, count=count).get("sonicMatch") or []
+        except HttpError as e:
+            if e.status == 404:  # no plugin for it, or it's off
+                return None
+            raise
+        return [self._entry(m["entry"]) for m in found if (m.get("entry") or {}).get("id") not in (None, song_id)]
 
     def song_there(self, song_id):
         """A song whose file is missing (a mount is down, say) disappears from playlists,

@@ -165,4 +165,4 @@ def test_every_server_has_what_playlists_need():
             "describe",
         ):
             assert getattr(cls, name) is not getattr(servers.MusicServer, name)
-        assert cls.can <= {servers.PLAYS, servers.RATINGS, servers.LIBRARIES}
+        assert cls.can <= {servers.PLAYS, servers.RATINGS, servers.LIBRARIES, servers.SOUND}

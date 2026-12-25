@@ -1,5 +1,8 @@
 """The radio: a playlist from one starting song, or a few that have something in common.
 
+If the music server can say which songs sound alike, the best of those that you own help
+it on the way: they count as starting songs too, for less.
+
 Artists are scored by how many services relate them to the starting one, and how closely;
 songs by a few things known about each; then songs are drawn, better ones more likely.
 Every balance is a knob in Settings. How well a song fits never depends on whether it's
@@ -16,6 +19,7 @@ from dataclasses import dataclass, field
 
 from . import __version__, tools
 from .gather import EXTRA, NotFound, artist_key, credited, first_credited, title_key
+from .servers import SOUND
 from .sources import Entry
 
 CACHE_S = 6 * 3600  # what the services said is kept this long, to turn knobs without asking again
@@ -24,6 +28,8 @@ FAR = 60  # from this distance on, related artists' related artists count too
 RECENT_S = 30 * 86400
 MOST_STARTS = 5
 NEW = {"local": 0, "mixed": 50, "new": 100, "ignore": None}
+HEARD = 60  # songs that sound alike to ask for
+HELPER = 0.5  # what a song that only sounds like a starting song counts as one
 NEAR_PLACES = 5  # a service's 6th closest artist counts half as much as its closest
 
 
@@ -41,6 +47,8 @@ class Settings:
     agreement: int = 50  # how much more an artist counts that several services relate
     weight_named: int = 100  # a service plays this very song after the starting one
     weight_echoes: int = 100  # a song that keeps coming back in what's played after those
+    weight_sound: int = 100  # owned songs that sound like the starting one
+    sound_starts: int = 2  # how many of those are starting songs too, for less
     artist_only: int = 35  # how much a song counts that nothing but its artist speaks for
     weight_familiarity: int = 40
     weight_taste: int = 60  # your ratings, stars and plays (not with new = ignore)
@@ -50,7 +58,7 @@ class Settings:
     weight_listenbrainz: int = 100
 
 
-LIMITS = {"length": (1, 500), "per_artist": (1, 500), "per_start_artist": (1, 500)}
+LIMITS = {"length": (1, 500), "per_artist": (1, 500), "per_start_artist": (1, 500), "sound_starts": (0, 4)}
 HELP = {"new": "local (0), mixed (50), new (100), ignore, or 0-100"}
 
 
@@ -81,6 +89,7 @@ class Song:
     named: dict = field(default_factory=dict)  # service -> place in what it plays after the start
     echoes: dict = field(default_factory=dict)  # service -> how often it keeps coming back, 0-1
     after: list = field(default_factory=list)  # with several starting songs: which of them it was named for
+    heard: dict = field(default_factory=dict)  # starting song -> how much it sounds like that, 0-1
     known: float | None = None  # 1: the artist's best known song, 0: the least known one listed
     owned: dict | None = None  # the music server's entry
     recent: bool = False
@@ -172,13 +181,14 @@ def pool(start, gathered):
     return artists, songs
 
 
-def join(pools):
+def join(pools, asked=None):
     """One pool out of several starting songs' own: ({artist key: Artist}, {key: Song}).
-    pools: [(start, artists, songs)]."""
+    pools: [(start, artists, songs)]; the first `asked` are what the listener started from
+    (default: all), and won't be offered."""
     if len(pools) == 1:
         return pools[0][1:]
     homes, artists, songs = {artist_key(start.artist) for start, _, _ in pools}, {}, {}
-    itself = {(artist_key(start.artist), title_key(start.title)) for start, _, _ in pools}
+    itself = {(artist_key(start.artist), title_key(start.title)) for start, _, _ in pools[:asked]}
     for i, (_, some, _) in enumerate(pools):
         for key, a in some.items():
             all_ = artists.setdefault(key, Artist(a.name, hop=a.hop))
@@ -214,15 +224,16 @@ def rank_all(p, cfg):
         return rank(p.artists, homes, p.services, cfg)
     for a in p.artists.values():
         a.fit = 0.0
-    for start, some in zip(p.starts, p.each, strict=True):
+    total = sum(p.weights)
+    for start, some, weight in zip(p.starts + p.helpers, p.each, p.weights, strict=True):
         order = rank(some, {artist_key(start.artist)}, p.services, cfg)
         best = order[0].fit if order else 1
         for a in order:  # each starting song has an equal say, however many services know it
-            a.fit /= best * len(p.starts)
+            a.fit /= best
         for key, a in some.items():
-            p.artists[key].fit += a.fit
+            p.artists[key].fit += a.fit * weight / total
     for a in p.artists.values():
-        a.fit *= (len(a.starts) / len(p.starts)) ** (cfg.agreement / 50)
+        a.fit *= (sum(p.weights[i] for i in a.starts) / total) ** (cfg.agreement / 50)
     return in_order(p.artists, homes)
 
 
@@ -257,22 +268,37 @@ def taste_of(entry):
     return min(1.0, 0.5 + 0.1 * math.log2(1 + (entry.get("plays") or 0)))
 
 
-def score(song, artist, services, cfg, starts=1):
-    """How well a song fits, 0-1, as the weighted mean of its signals; then how far its
+def common(which, weights):
+    """0-1: how many of the starting songs these are, going by their weights. One of them
+    is 0, all of them 1."""
+    total, least = sum(weights), min(weights)
+    return (sum(weights[i] for i in which) - least) / (total - least) if total > least else 1.0
+
+
+def score(song, artist, services, cfg, *, counts=(1.0,), listened=()):
+    """counts: how much each starting song and helper counts; listened: those that were compared by sound.
+
+    How well a song fits, 0-1, as the weighted mean of its signals; then how far its
     artist is, and whether it was offered lately."""
     weights = {s: getattr(cfg, f"weight_{s}") for s in services}
-    named = sum(weights[s] / (1 + p / 25) for s, p in song.named.items()) / max(1, *weights.values())
-    most = max(1, *weights.values())
+    named = sum(weights[s] / (1 + p / 25) for s, p in song.named.items()) / max([1, *weights.values()])
+    most = max([1, *weights.values()])
     echoes = sum(weights[s] * min(1, 2 * e) for s, e in song.echoes.items()) / most  # in half the lists is plenty
     # two ways to know that the song itself fits, and not only its artist: either will do,
     # and both together are better still
     named, echoes = (0.8 * min(1, x) * w / 100 for x, w in ((named, cfg.weight_named), (echoes, cfg.weight_echoes)))
     fits = 1 - (1 - named) * (1 - echoes)
-    if starts > 1 and song.after:  # half for one of the starting songs, all of it for all
-        fits *= 0.5 + 0.5 * (len(song.after) - 1) / (starts - 1)
-    signals = {"song": (fits, max(cfg.weight_named, cfg.weight_echoes))}
-    # a song on nobody's list of best known ones is most likely a lesser known one
-    known = 0.1 if song.known is None else song.known
+    if song.after:  # half for one of the starting songs, all of it for all
+        fits *= 0.5 + 0.5 * common(song.after, counts)
+    heard = 0.0
+    if song.heard and cfg.weight_sound:
+        alike = common([listened.index(i) for i in song.heard], [1.0] * len(listened))
+        heard = max(song.heard.values()) * (0.5 + 0.5 * alike)
+    fits = 1 - (1 - fits) * (1 - 0.8 * heard * cfg.weight_sound / 100)
+    signals = {"song": (fits, max(cfg.weight_named, cfg.weight_echoes, cfg.weight_sound if heard else 0))}
+    # a song on nobody's list of best known ones is most likely a lesser known one; if it's
+    # here for its sound, nobody was asked
+    known = (0.5 if heard else 0.1) if song.known is None else song.known
     signals["familiarity"] = (1 - abs(known - cfg.familiarity / 100), cfg.weight_familiarity)
     if cfg.new is not None:
         signals["taste"] = (taste_of(song.owned) if song.owned else 0.5, cfg.weight_taste)
@@ -280,8 +306,12 @@ def score(song, artist, services, cfg, starts=1):
     fits = sum(x * w for x, w in signals.values()) / total if total else 0.5
     d = cfg.distance / 100
     near = math.exp(-artist.far / (0.05 + 2 * d / (1.001 - d)))  # at 100, how far doesn't matter any more
+    near = max(near, heard)  # sounding alike doesn't need a related artist
     song.parts = {k: round(x, 2) for k, (x, _) in signals.items()} | {"near": round(near, 2)}
     song.score = near * (0.05 + 0.95 * fits) * (1 - cfg.avoid_repeats / 100 if song.recent else 1)
+    if heard:
+        song.parts["sound"] = round(heard, 2)
+        return song.score
     asked = cfg.weight_named or cfg.weight_echoes
     if asked and not (song.named and cfg.weight_named) and not (song.echoes and cfg.weight_echoes):
         song.score *= cfg.artist_only / 100  # the artist fits, but this song may be nothing like the start
@@ -371,10 +401,10 @@ def _both(names):
 
 
 def why(song, artist, homes, titles=()):
-    """titles: the starting songs', if there are several."""
+    """titles: the starting songs', if there are several; then those that helped."""
     out, several = [], len(titles) > 1
     if song.by in homes:
-        out.append("by a starting artist" if several else "by the starting artist")
+        out.append("by a starting artist" if len(homes) > 1 else "by the starting artist")
     elif artist.places and several:
         further = "a related artist's related artist, for" if artist.hop > 1 else "artist goes with"
         out.append(f"{further} {_both([titles[i] for i in artist.starts])}")
@@ -387,6 +417,8 @@ def why(song, artist, homes, titles=()):
     if song.named:
         after = f" after {_both([titles[i] for i in song.after])}" if several else " next"
         out.append(f"{_both([SAID[s] for s in sorted(song.named)])} would play it{after}")
+    if song.parts.get("sound"):
+        out.append(f"sounds like {_both([titles[i] for i in song.heard]) if titles else 'it'}")
     if any(e > 0.2 for e in song.echoes.values()):
         out.append("keeps coming back")
     if song.known is not None:
@@ -439,6 +471,80 @@ def library(server, artists, songs, starts, *, add):
                 found.owned = e
 
 
+def hear(server, starts, start_ids):
+    """({starting song: the owned songs that sound like it, closest first}, [notes])"""
+    heard, notes = {}, []
+    if SOUND not in server.can:
+        return heard, notes
+    for i, (start, there) in enumerate(zip(starts, start_ids, strict=True)):
+        if not there:
+            notes.append(f"{start.title} isn't in your library, so nothing could be compared with its sound")
+            continue
+        try:
+            found = server.sounds_like(there, HEARD)
+        except Exception as e:  # noqa: BLE001 - the services carry on
+            notes.append(f"{start.title}: {server.name} couldn't say what sounds like it ({type(e).__name__})")
+            continue
+        if found is None:
+            notes.append(f"{server.name} can't say what sounds alike: it has no plugin for that, or it's off")
+            break
+        if not found:
+            notes.append(f"{start.title}: nothing sounds like it, or it hasn't been analysed yet")
+            continue
+        heard[i] = found
+    return heard, notes
+
+
+def closeness(place):
+    return 1 / (1 + place / 25)
+
+
+def helpers(heard, starts, count):
+    """The owned songs that sound most like the starting ones, each by another artist, to
+    start from as well."""
+    homes = set().union(*(credited(s.artist) for s in starts))
+    points, entries = {}, {}
+    for songs in heard.values():
+        for place, e in enumerate(songs):
+            who, title = artist_key(first_credited(e["artist"])), title_key(e["title"])
+            plain = title and not version_of(e["title"]) and not SEASONAL.search(f"{e['title']} {e.get('album') or ''}")
+            if who and plain and not credited(e["artist"]) & homes:
+                entries.setdefault((who, title), e)
+                points[who, title] = points.get((who, title), 0) + closeness(place)
+    out, taken = [], set()
+    for who, title in sorted(points, key=lambda k: (-points[k], k)):
+        if len(out) < count and who not in taken:
+            taken.add(who)
+            e = entries[who, title]
+            out.append(Entry(1, e["artist"], e["title"], e.get("album"), mbid=e.get("mbid"), length=e.get("length")))
+    return out
+
+
+def add_heard(artists, songs, heard, starts, *, add):
+    """Mark the songs that sound like a starting song. add: those no service spoke of
+    become candidates too."""
+    itself = {(artist_key(start.artist), title_key(start.title)) for start in starts}
+    festive = any(SEASONAL.search(f"{s.title} {s.album or ''}") for s in starts)
+    wanted = set().union(*(version_of(s.title) for s in starts))
+    for i, found in heard.items():
+        for place, e in enumerate(found):
+            title, first = title_key(e["title"]), artist_key(first_credited(e["artist"]))
+            who = [first, *sorted(credited(e["artist"]) - {first})]
+            if not first or not title or any((w, title) in itself for w in who) or version_of(e["title"]) - wanted:
+                continue
+            if SEASONAL.search(f"{e['title']} {e.get('album') or ''}") and not festive:
+                continue
+            song = next((songs[w, title] for w in who if (w, title) in songs), None)
+            if song is None:
+                if not add:
+                    continue
+                by = next((w for w in who if w in artists), first)
+                artists.setdefault(by, Artist(first_credited(e["artist"])))
+                song = songs[by, title] = Song(e["artist"], by, e["title"], e.get("album"), e.get("length"))
+            song.owned = song.owned or e
+            song.heard[i] = max(closeness(place), song.heard.get(i, 0))
+
+
 @dataclass
 class Prepared:
     """Everything a radio needs, before any knob but the distance's reach is used."""
@@ -449,7 +555,9 @@ class Prepared:
     songs: dict
     services: list
     notes: list
-    each: list  # the artists for each starting song alone (one: the same as artists)
+    each: list  # the artists for each starting song and helper alone (one: the same as artists)
+    helpers: list = field(default_factory=list)  # of Entry: owned songs that sound like the starting ones
+    listened: list = field(default_factory=list)  # which starting songs were compared by sound
 
     @property
     def homes(self):
@@ -457,7 +565,11 @@ class Prepared:
 
     @property
     def titles(self):
-        return [start.title for start in self.starts]
+        return [start.title for start in self.starts + self.helpers]
+
+    @property
+    def weights(self):
+        return [1.0] * len(self.starts) + [HELPER] * len(self.helpers)
 
 
 class Radio:
@@ -519,29 +631,36 @@ class Radio:
                 found.append((start, start_id, notes))
         if len(found) > MOST_STARTS:
             raise ValueError(f"{len(found)} starting songs are too many: {MOST_STARTS} at most")
-        pools, notes, used = [], [], set()
-        for start, _, said in found:
+        pools, notes, used, heard, also = [], [], set(), {}, []
+        starts = [f[0] for f in found]
+        if settings.weight_sound:
+            heard, notes = hear(self.server, starts, [f[1] for f in found])
+            also = helpers(heard, starts, settings.sound_starts)
+        for start, _, said in found + [(e, None, []) for e in also]:
             answers, more = self.gather(start, services, 2 if settings.distance >= FAR else 1, fresh=fresh)
-            which = f"{start.title}: " if len(found) > 1 else ""
+            which = f"{start.title}: " if len(found) + len(also) > 1 else ""
             notes += [which + n for n in said + more]
             if not any(a["artists"] or a["songs"] for a in answers.values()):
                 notes.append(f"{which}no service has anything for this song")
             used |= set(answers)
             pools.append((start, *pool(start, answers)))
-        if not any(songs or len(artists) > 1 for _, artists, songs in pools):
+        owned_too = settings.new is not None
+        if not any(songs or len(artists) > 1 for _, artists, songs in pools) and not (heard and owned_too):
             raise ValueError("no service has anything to go on: " + "; ".join(notes))
-        starts, (artists, songs) = [f[0] for f in found], join(pools)
+        artists, songs = join(pools, len(starts))
         try:
             library(self.server, artists, songs, starts, add=settings.new is not None)
         except Exception as e:  # noqa: BLE001
             if settings.new is not None:
                 raise
             notes.append(f"the library couldn't be read, so owned songs aren't marked ({type(e).__name__})")
+        add_heard(artists, songs, heard, starts, add=owned_too)
         lately = self.state.memory.offered_since(self.user.name, self.now() - RECENT_S)
         for s in songs.values():
             s.recent = any((who, title_key(s.title)) in lately for who in credited(s.artist) | {s.by})
         each = [some for _, some, _ in pools]
-        return Prepared(starts, [f[1] for f in found], artists, songs, sorted(used), notes, each)
+        ids = [f[1] for f in found]
+        return Prepared(starts, ids, artists, songs, sorted(used), notes, each, also, sorted(heard))
 
 
 def play(p, settings, seed):
@@ -552,8 +671,9 @@ def play(p, settings, seed):
     for key, s in p.songs.items():
         a = p.artists[s.by]
         said = s.named or s.echoes or s.known is not None  # by a service, and not only in the library
-        if (a.fit > 0 or s.by in homes) and (said or settings.new is not None):
-            score(s, a, p.services, settings, len(p.starts))
+        fits = a.fit > 0 or s.by in homes or (s.heard and settings.weight_sound)
+        if fits and (said or settings.new is not None):
+            score(s, a, p.services, settings, counts=p.weights, listened=p.listened)
             usable[key] = s
     chosen, note = draw(usable, homes, settings, seed)
     return arrange(chosen, p.artists), [note] if note else []

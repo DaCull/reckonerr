@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reckonerr import cli, config, gather, radio, tools
+from reckonerr import cli, config, gather, radio, servers, tools
 from reckonerr.gather import NotFound, artist_key, credited, is_it, title_key
 from reckonerr.sources import Entry
 from reckonerr.state import State
@@ -434,6 +434,14 @@ def test_settings_are_checked(tmp_path):
 class Library:
     def __init__(self, *owned):
         self.owned, self.down = owned, None
+        self.can, self.alike = frozenset(), {}  # song ID -> what sounds like it
+        self.name = "Navidrome"
+
+    def sounds_like(self, song_id, count):
+        found = self.alike.get(song_id, [])
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     def songs_by(self, artist):
         if self.down:
@@ -811,3 +819,116 @@ def test_a_note_says_which_error_it_was():
 
     several.get(busy)
     assert several.notes() == ["1 lists couldn't be read (HTTP 503)"]
+
+
+# -- by sound --------------------------------------------------------------------------------------
+
+
+def alike(*songs):
+    return [{"server_song_id": f"nd-{t}", "artist": a, "title": t, "album": "A", "length": 200, "mbid": M.format(0),
+             "plays": 0, "rating": 0, "starred": 0} for a, t in songs]  # fmt: skip
+
+
+@pytest.fixture
+def listening(ctx):
+    ctx.lib.can = frozenset({servers.SOUND})
+    ctx.lib.alike["nd-start"] = alike(
+        ("Example Band", "Same Album"), ("Artist 04", "Loud One (Live)"), ("Artist 04", "Loud One"),
+        ("Artist 04", "Loud Two"), ("Far Away", "Similar"), ("Third", "Jingle Bells"), ("Fourth", "Other"),
+    )  # fmt: skip
+    return ctx
+
+
+def test_songs_that_sound_alike_help(listening, capsys, monkeypatch):
+    real, usual = tools.gather, Entry(1, "Example Band", "Night Drive")
+    monkeypatch.setattr(
+        radio.tools, "gather", lambda cfg, user, name, start, depth: real(cfg, user, name, usual, depth)
+    )
+    listening.run("--artists", "40")
+    out = capsys.readouterr().out
+    # by other artists, one each, and neither a live version nor out of season
+    assert "helped by songs of yours that sound alike: Artist 04 - Loud One, Far Away - Similar" in out
+    assert "goes with 3 of 3" in out and "artist goes with Night Drive, Loud One and Similar" in out
+    assert "sounds like" not in out  # the library isn't looked at, and no service named those
+    listening.run("--json", "--set", "sound_starts=0")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert run["helpers"] == [] and "goes with" not in json.dumps(run["songs"])
+
+
+def test_songs_that_sound_alike_are_played(listening, capsys):
+    listening.run("--new", "local", "--json", "--set", "randomness=0")
+    (run,) = json.loads(capsys.readouterr().out)
+    said = {s["title"]: s["reason"] for s in run["songs"]}
+    assert {"Same Album", "Loud One", "Loud Two", "Similar", "Other"} <= set(said)
+    assert "sounds like Night Drive" in said["Similar"] and not {"Loud One (Live)", "Jingle Bells"} & set(said)
+    listening.run("--new", "local", "--json", "--set", "weight_sound=0")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert "sounds like" not in json.dumps(run["songs"]) and run["helpers"] == []
+
+
+def test_a_song_no_service_knows_still_has_a_radio(listening, capsys, monkeypatch):
+    real = tools.gather
+
+    def gather_(cfg, user, name, start, depth):
+        if start.title == "Night Drive":
+            raise NotFound("no")
+        return real(cfg, user, name, start, depth)
+
+    monkeypatch.setattr(radio.tools, "gather", gather_)
+    listening.run()
+    out = capsys.readouterr().out
+    assert "note: Night Drive: no service has anything for this song" in out and "25 songs" in out
+
+
+@pytest.mark.parametrize(
+    ("found", "says"),
+    [
+        (None, "can't say what sounds alike"),
+        ([], "hasn't been analysed yet"),
+        (HttpError(500, "https://example.org"), "couldn't say what sounds like it (HttpError)"),
+    ],
+)
+def test_without_an_answer_the_services_carry_on(listening, capsys, found, says):
+    listening.lib.alike["nd-start"] = found
+    listening.run()
+    out = capsys.readouterr().out
+    assert says in out and "25 songs" in out and "helped by" not in out
+
+
+def test_sounding_like_more_of_the_starting_songs_counts_more():
+    songs = {("x", t): radio.Song("X", "x", t, heard=h) for t, h in (("both", {0: 0.8, 1: 0.8}), ("one", {0: 0.9}))}
+    each = [{"start a": radio.Artist("Start A")}, {"start b": radio.Artist("Start B")}]
+    artists = {k: radio.Artist(k) for k in ("start a", "start b", "x")}
+    p = radio.Prepared([ONE, TWO], ["a", "b"], artists, songs, [], [], each, listened=[0, 1])
+    for s in songs.values():
+        s.owned = {"rating": 0}
+    _, out, _ = play(p, new=0, randomness=0)
+    assert songs["x", "both"].score > songs["x", "one"].score and len(out) == 2
+
+
+def test_navidrome_says_what_sounds_alike(monkeypatch):
+    found = [{"entry": {"id": i, "title": f"Song {i}", "artist": "X"}, "similarity": 0.9} for i in ("a", "b")]
+    answers = [{"status": "ok", "sonicMatch": found}]
+    asked = []
+
+    def web(method, url, *, params=None, retries=0):
+        asked.append((url, params["id"], params["count"]))
+        if not answers:
+            raise HttpError(404, url)
+        return {"subsonic-response": answers.pop()}
+
+    monkeypatch.setattr(servers, "http_json", web)
+    nav = servers.Navidrome("http://nd", "k")
+    assert [e["title"] for e in nav.sounds_like("a", 60)] == ["Song b"]  # not itself
+    assert asked == [("http://nd/rest/getSonicSimilarTracks", "a", 60)]
+    assert nav.sounds_like("a", 60) is None  # no plugin
+
+
+def test_songs_that_sound_alike_play_on_when_every_service_is_down(listening, capsys, monkeypatch):
+    monkeypatch.setattr(radio.tools, "gather", lambda *a: 1 / 0)
+    listening.run("--new", "local")
+    out = capsys.readouterr().out
+    assert "Far Away - Similar" in out and "didn't answer" in out
+    with pytest.raises(SystemExit) as e:  # without looking at the library there's nothing to go on
+        listening.run()
+    assert "no service has anything to go on" in str(e.value.code)

@@ -509,13 +509,15 @@ def cmd_radio(ctx, args):
                     radio.SAID[s] + ("" if s in a.unordered else f" {n + 1}") for s, n in sorted(a.places.items())
                 )
                 more = "; further on" if a.hop > 1 else ""
-                if len(p.starts) > 1:
-                    more += f"; goes with {len(a.starts)} of {len(p.starts)}"
+                if len(p.titles) > 1:
+                    more += f"; goes with {len(a.starts)} of {len(p.titles)}"
                 start = radio.artist_key(a.name) in p.homes
                 print(f"  {a.fit:.2f}  {a.name}  ({'a start' if start else places + more})")
         print(f"\n{label + ': ' if label else ''}radio for {p.starts[0].artist} - {p.starts[0].title}  (* you own it)")
         for n, (start, there) in enumerate(zip(p.starts, p.start_ids, strict=True), 1):
             print(f"{'*' if there else ' '}{n:>3}. {start.artist} - {start.title}\n        a starting song")
+        if p.helpers:
+            print(f"        helped by songs of yours that sound alike: {_songs(p.helpers)}")
         for n, s in enumerate(songs, len(p.starts) + 1):
             _radio_line(n, s, p, args.explain)
         new = sum(not s.owned for s in songs) + p.start_ids.count(None)
@@ -533,6 +535,10 @@ def cmd_radio(ctx, args):
     return None
 
 
+def _songs(entries):
+    return ", ".join(f"{e.artist} - {e.title}" for e in entries)
+
+
 def _radio_starts(p):
     return [
         {"artist": s.artist, "title": s.title, "mbid": s.mbid, "server_song_id": there}
@@ -544,6 +550,8 @@ def _radio_gathered(p):
     """Everything the radio has to choose from, to try settings on somewhere else."""
     return {
         "starts": _radio_starts(p),
+        "helpers": [{"artist": e.artist, "title": e.title, "mbid": e.mbid} for e in p.helpers],
+        "listened": p.listened,
         "services": p.services,
         "notes": p.notes,
         "artists": [
@@ -561,6 +569,7 @@ def _radio_json(run, seed):
         "seed": seed,
         "settings": dataclasses.asdict(settings),
         "starts": _radio_starts(p),
+        "helpers": [{"artist": e.artist, "title": e.title} for e in p.helpers],
         "songs": [
             {"artist": s.artist, "title": s.title, "album": s.album, "length": s.length, "ids": s.ids,
              "server_song_id": (s.owned or {}).get("server_song_id"), "score": round(s.score, 4), "parts": s.parts,
