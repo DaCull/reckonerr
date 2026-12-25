@@ -31,6 +31,7 @@ NEW = {"local": 0, "mixed": 50, "new": 100, "ignore": None}
 HEARD = 60  # songs that sound alike to ask for
 HELPER = 0.5  # what a song that only sounds like a starting song counts as one
 MORE_HELPERS = 4  # how many there are if they're all there is to go on, or have a style to bring in
+THIN = 10  # services that relate no more artists than this to a starting song don't really know it
 NEAR_PLACES = 5  # a service's 6th closest artist counts half as much as its closest
 
 
@@ -50,9 +51,12 @@ class Settings:
     weight_echoes: int = 100  # a song that keeps coming back in what's played after those
     weight_sound: int = 100  # owned songs that sound like the starting one
     sound_mix: int = 60  # with [audiomuse]: 0: its MusiCNN model alone decides, 100: its DCLAP model
-    weight_style: int = 50  # with a style: 0: only the sound of the starting song counts, 100: only the style
-    sound_starts: int = 2  # how many of those are starting songs too, for less
+    weight_style: int = 75  # with a style: 0: only the sound of the starting song counts, 100: only the style
+    sound_starts: int = 0  # how many of those are starting songs too, for less. If no service knows the
+    # starting song, or there's a style, there are always some
     artist_only: int = 35  # how much a song counts that nothing but its artist speaks for
+    unrelated: int = 25  # how much one counts that no service links to a starting song they know: only its
+    # sound speaks for it, or only a helper (see sound_starts)
     weight_familiarity: int = 40
     weight_taste: int = 60  # your ratings, stars and plays (not with new = ignore)
     avoid_repeats: int = 50  # songs offered to you in the last 30 days
@@ -244,6 +248,8 @@ def rank_all(p, cfg):
 
 
 def in_order(artists, homes):
+    for a in artists.values():
+        a.far = 1.0  # unless something says how close they are
     for key in homes:
         artists[key].fit, artists[key].far = 1.0, 0.0
     order = sorted((a for k, a in artists.items() if k not in homes and a.fit > 0), key=lambda a: (-a.fit, a.name))
@@ -281,8 +287,10 @@ def common(which, weights):
     return (sum(weights[i] for i in which) - least) / (total - least) if total > least else 1.0
 
 
-def score(song, artist, services, cfg, *, counts=(1.0,), listened=()):
-    """counts: how much each starting song and helper counts; listened: those that were compared by sound.
+def score(song, artist, services, cfg, *, counts=(1.0,), listened=(), vouching=frozenset(), styled=False):
+    """counts: how much each starting song and helper counts; listened: those that were compared by sound;
+    styled: whether that word has to come from the helpers, who bring in the style;
+    vouching: those that can vouch for a song (Prepared.vouching).
 
     How well a song fits, 0-1, as the weighted mean of its signals; then how far its
     artist is, and whether it was offered lately."""
@@ -294,6 +302,7 @@ def score(song, artist, services, cfg, *, counts=(1.0,), listened=()):
     # and both together are better still
     named, echoes = (0.8 * min(1, x) * w / 100 for x, w in ((named, cfg.weight_named), (echoes, cfg.weight_echoes)))
     fits = 1 - (1 - named) * (1 - echoes)
+    fits_said = fits
     if song.after:  # half for one of the starting songs, all of it for all
         fits *= 0.5 + 0.5 * common(song.after, counts)
     heard = 0.0
@@ -315,6 +324,13 @@ def score(song, artist, services, cfg, *, counts=(1.0,), listened=()):
     near = max(near, heard)  # sounding alike doesn't need a related artist
     song.parts = {k: round(x, 2) for k, (x, _) in signals.items()} | {"near": round(near, 2)}
     song.score = near * (0.05 + 0.95 * fits) * (1 - cfg.avoid_repeats / 100 if song.recent else 1)
+    # with one starting song and no helper, all that the services said is about that one
+    linked = vouching & {*song.after, *artist.starts} or (not artist.starts and (artist.places or fits_said))
+    if styled:  # what's only near the starting song may be its other side; its artist's songs too
+        linked = heard or linked
+    if vouching and (artist.far > 0 or styled) and not linked:
+        song.parts["unrelated"] = 1
+        song.score *= cfg.unrelated / 100
     if heard:
         song.parts["sound"] = round(heard, 2)
         return song.score
@@ -613,6 +629,17 @@ class Prepared:
         return [start.title for start in self.starts + self.helpers]
 
     @property
+    def vouching(self):
+        """Which of the starting songs and helpers can say that a song is related: those that
+        count in full and that a service knows. None if there are no such: then nobody can be asked."""
+        first = len(self.starts) if self.styled else 0
+        return {i for i, w in enumerate(self.weights) if i >= first and w >= 1 and len(self.each[i]) > THIN}
+
+    @property
+    def styled(self):
+        return self.helping >= 1 and bool(self.helpers)
+
+    @property
     def weights(self):
         return [1.0] * len(self.starts) + [self.helping] * len(self.helpers)
 
@@ -674,8 +701,8 @@ class Radio:
         style: a word or a few that say which side of them is meant, such as "disco"."""
         listener, style = sound.connect(self.cfg), " ".join(style.split())
         clock, self.took = Clock(), []
-        if style and not (listener and settings.weight_sound and settings.sound_starts):
-            raise ValueError("a style needs AudioMuse-AI ([audiomuse]), and weight_sound and sound_starts above 0")
+        if style and not (listener and settings.weight_sound):
+            raise ValueError("a style needs AudioMuse-AI ([audiomuse]), and weight_sound above 0")
         services = [s for s in tools.GATHERERS if getattr(settings, f"weight_{s}")]
         if not services:
             raise ValueError("every service is turned off (weight_deezer and the others are 0)")
@@ -688,7 +715,7 @@ class Radio:
         if len(found) > MOST_STARTS:
             raise ValueError(f"{len(found)} starting songs are too many: {MOST_STARTS} at most")
         clock.lap("starting songs")
-        pools, notes, used, heard, also, unknown = [], [], set(), {}, [], 0
+        pools, notes, used, heard, also = [], [], set(), {}, []
         starts = [f[0] for f in found]
         if settings.weight_sound:
             how = {"mix": settings.sound_mix, "style": style, "style_share": settings.weight_style}
@@ -705,18 +732,18 @@ class Radio:
                 return [job.result() for job in jobs]
 
         # some of them no service knows: then the next one is tried
-        could, tried = helpers(heard, starts, 2 * MORE_HELPERS if settings.sound_starts else 0), []
+        could, tried = helpers(heard, starts, 2 * MORE_HELPERS), []
         wanted = max(settings.sound_starts, MORE_HELPERS if style else 0)
         several = len(found) + len(could) > 1
         for (start, _, said), (answers, more) in zip(found, ask_about(starts), strict=True):
             which = f"{start.title}: " if several else ""
             if not any(a["artists"] or a["songs"] for a in answers.values()):
                 notes.append(f"{which}no service has anything for this song")
-                unknown += 1
             notes += [which + n for n in said + more]
             used |= set(answers)
             pools.append((start, *pool(start, answers)))
-        if unknown == len(found):  # the helpers are all there is: a few more can agree on something
+        if all(len(some) <= THIN for _, some, _ in pools):
+            # the helpers are all there is: a few of them can agree on something
             wanted = max(wanted, MORE_HELPERS)
         while len(also) < wanted and could:
             batch, could = could[: wanted - len(also)], could[wanted - len(also) :]
@@ -775,7 +802,9 @@ def play(p, settings, seed):
         said = s.named or s.echoes or s.known is not None  # by a service, and not only in the library
         fits = a.fit > 0 or s.by in homes or (s.heard and settings.weight_sound)
         if fits and (said or settings.new is not None):
-            score(s, a, p.services, settings, counts=p.weights, listened=p.listened)
+            score(
+                s, a, p.services, settings, counts=p.weights, listened=p.listened, vouching=p.vouching, styled=p.styled
+            )
             usable[key] = s
     chosen, note = draw(usable, homes, settings, seed)
     return arrange(chosen, p.artists), [note] if note else []

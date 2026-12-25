@@ -845,13 +845,13 @@ def test_songs_that_sound_alike_help(listening, capsys, monkeypatch):
     monkeypatch.setattr(
         radio.tools, "gather", lambda cfg, user, name, start, depth, **_: real(cfg, user, name, usual, depth)
     )
-    listening.run("--artists", "40")
+    listening.run("--set", "sound_starts=2", "--artists", "40")
     out = capsys.readouterr().out
     # by other artists, one each, and neither a live version nor out of season
     assert "helped by songs of yours that sound alike: Artist 04 - Loud One, Far Away - Similar" in out
     assert "goes with 3 of 3" in out and "artist goes with Night Drive, Loud One and Similar" in out
     assert "sounds like" not in out  # the library isn't looked at, and no service named those
-    listening.run("--json", "--set", "sound_starts=0")
+    listening.run("--set", "sound_starts=2", "--json", "--set", "sound_starts=0")
     (run,) = json.loads(capsys.readouterr().out)
     assert run["helpers"] == [] and "goes with" not in json.dumps(run["songs"])
 
@@ -987,11 +987,11 @@ def test_audiomuse_first_then_the_servers_plugin(listening, capsys, monkeypatch,
     listening.lib.songs = lambda ids: [
         {**alike(("Fifth", "Heard Directly"))[0], "server_song_id": i} for i in ids if i == "x1"
     ]
-    listening.run("--new", "local")
+    listening.run("--set", "sound_starts=2", "--new", "local")
     out = capsys.readouterr().out
     assert "helped by songs of yours that sound alike: Fifth - Heard Directly" in out and "Loud One" not in out
     m.musicnn = m.dclap = HttpError(401, "http://am")
-    listening.run("--new", "local")
+    listening.run("--set", "sound_starts=2", "--new", "local")
     out = capsys.readouterr().out
     assert "note: AudioMuse-AI didn't answer (HTTP 401)" in out and "Loud One" in out
 
@@ -1011,7 +1011,7 @@ def test_a_helper_nobody_knows_gives_way_to_the_next(listening, capsys, monkeypa
         return real(cfg, user, name, Entry(1, "Example Band", "Night Drive"), depth)
 
     monkeypatch.setattr(radio.tools, "gather", gather_)
-    listening.run()
+    listening.run("--set", "sound_starts=2")
     out = capsys.readouterr().out
     assert "sound alike: Far Away - Similar, Fourth - Other" in out
     assert "note: no service knows Loud One, so it didn't help" in out
@@ -1114,14 +1114,60 @@ def test_songs_are_looked_up_side_by_side(listening, capsys, monkeypatch):
         return real(cfg, user, name, usual, depth, **kw)
 
     monkeypatch.setattr(radio.tools, "gather", gather_)
-    listening.run()
+    listening.run("--set", "sound_starts=2")
     out = capsys.readouterr().out
     assert "sound alike: Artist 04 - Loud One, Far Away - Similar\n" in out and "didn't answer" not in out
     assert "\ntook 0 s" in out and "slowest answer of each service" in out
-    listening.run("--json")
+    listening.run("--set", "sound_starts=2", "--json")
     (run,) = json.loads(capsys.readouterr().out)
     assert set(run["took"]) == {"starting songs", "sound", "services", "library", "slowest"}
 
 
 def test_a_numbered_take_is_another_version():
     assert radio.version_of("Night Drive (Take 4)") == {"take"} and not radio.version_of("Night Drive (Take Me)")
+
+
+# -- what links a song to the starting one ---------------------------------------------------------
+
+
+def test_a_song_no_service_links_to_the_start_counts_for_less(listening):
+    """Three owned songs that sound exactly as close: only the related artist's keeps its score."""
+    cfg = radio.Settings(new=50)
+    song = radio.Song("Example Band", "x", "One", heard={0: 0.6}, owned={})
+    related, stranger = radio.Artist("X", places={"deezer": 3}, far=1.0), radio.Artist("X", far=1.0)
+
+    def points(artist, **kw):
+        return radio.score(song, artist, ["deezer"], cfg, listened=[0], **kw)
+
+    assert points(related, vouching={0}) == points(stranger) == points(related)
+    assert points(stranger, vouching={0}) == pytest.approx(points(related, vouching={0}) * 0.25)
+    # with a style the helpers have to vouch, or the sound, and for the starting artist's songs too
+    home = radio.Artist("X", starts=[0], fit=1.0)
+    plain = radio.Song("Example Band", "x", "One", named={"youtube": 0}, after=[0])
+    counts = {"counts": [1.0, 1.0], "vouching": {1}, "styled": True}
+    assert points(stranger, vouching={1}, styled=True) == points(stranger)
+    usual = radio.score(plain, home, ["youtube"], cfg, counts=[1.0, 1.0])
+    assert radio.score(plain, home, ["youtube"], cfg, **counts) == pytest.approx(usual * 0.25)
+
+
+def test_a_song_picked_for_its_sound_alone_isnt_as_near_as_the_starting_artist():
+    artists = {"start": radio.Artist("Start"), "far": radio.Artist("Far")}
+    radio.in_order(artists, {"start"})
+    song = radio.Song("Far", "far", "One", heard={0: 0.4}, owned={})
+    radio.score(song, artists["far"], [], radio.Settings(), listened=[0])
+    assert song.parts["near"] == 0.4 and artists["start"].far == 0
+
+
+def test_helpers_are_only_asked_about_when_they_have_to_be(listening, capsys, monkeypatch):
+    listening.run()
+    assert "helped by" not in capsys.readouterr().out  # the services know the starting song
+    real, usual = tools.gather, Entry(1, "Example Band", "Night Drive")
+
+    def gather_(cfg, user, name, start, depth, **kw):
+        if start.title == "Night Drive":
+            raise NotFound("no")
+        return real(cfg, user, name, usual, depth, **kw)
+
+    monkeypatch.setattr(radio.tools, "gather", gather_)
+    listening.run("--fresh")
+    assert "helped by songs of yours that sound alike" in capsys.readouterr().out

@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.15, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.16, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -220,17 +220,18 @@ itself (`[audiomuse]` in the config): it has two models, the plugin passes on on
 them, and songs that both find close are better matches than either model's own. Its API
 token can do everything an AudioMuse-AI admin can, so keep the config file to yourself. If
 it doesn't answer, the plugin is asked instead. The owned songs that sound most like the
-starting one can be played themselves (with `--new` set to anything but `ignore`), and the
-best two, by other artists, become starting songs as well, for half as much. That way a
-song that no service knows still gets a radio, with songs you don't have yet; there are
-four of them then, so that what they have in common can come first.
+starting one can be played themselves (with `--new` set to anything but `ignore`), but count for
+much less unless a service links their artist to the starting song (`unrelated`): what
+sounds alike is often another kind of music. If no service knows the starting song, the
+best four, by different artists, become starting songs too, so that it still gets a radio
+with songs you don't have yet.
 
 It asks Deezer, YouTube Music and ListenBrainz which artists go with the starting one and
 which songs they'd play next, and carries on with whichever answer. Artists that several
 of them relate, and closely, score higher. Each song then gets a score from a few signals
 (most of all, whether YouTube Music would play that very song next or keeps returning to
-it further on, and whether it sounds alike), and songs are drawn at random with the better ones more likely. `--seed` repeats a run's
-luck, so that only what you change is different; `--compare` does that for you. The
+it further on, and whether it sounds alike), and songs are drawn at random with the
+better ones more likely. `--seed` repeats a run's luck, so that only what you change is different; `--compare` does that for you. The
 services' answers are kept for six hours (half an hour if part of one was missing), so
 trying settings is quick (`--fresh` asks again), and then deleted.
 
@@ -255,9 +256,10 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `weight_named` | 100 | a service would play this very song next |
 | `weight_echoes` | 100 | the song keeps coming back in what's played after those |
 | `weight_sound` | 100 | an owned song sounds like the starting one; 0: nobody is asked |
-| `weight_style` | 50 | with `--style`: 0: only the starting song's sound counts, 100: only the style |
+| `weight_style` | 75 | with `--style`: 0: only the starting song's sound counts, 100: only the style |
 | `sound_mix` | 60 | with `[audiomuse]`: 0: only its MusiCNN model decides (the broad kind of music), 100: only DCLAP (the finer style) |
-| `sound_starts` | 2 | how many of those are starting songs too (0 to 4); each takes about as long to ask about as the first |
+| `unrelated` | 25 | how much a song counts that no service links to a starting song they know, when only its sound speaks for it |
+| `sound_starts` | 0 | how many owned songs that sound alike are always starting songs too, for half as much (0 to 4). With a style, or if no service knows the starting song, there are four anyway |
 | `artist_only` | 35 | how much a song still counts that no service named, only its artist; raise it for more deep cuts, 0 leaves such songs out |
 | `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
