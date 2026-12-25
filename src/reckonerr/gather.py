@@ -206,8 +206,13 @@ SHOUTS = re.compile(
 def uploaded(t, artists):
     """A listener's upload with the artist its title names, or None if it can't be told.
     artists: the keys of those known to be artists. Any other track as it is."""
-    if t.get("videoType") != UPLOADED or not t.get("title"):
+    if not t.get("title"):
         return t
+    if t.get("videoType") != UPLOADED:
+        lead = (t.get("artists") or [{}])[0].get("name") or ""
+        # some artists' own videos: Example Band "Night Drive"
+        quoted = re.fullmatch(r"\s*(.+?)\s*[\"\u201c](.+)[\"\u201d]\s*", t["title"])
+        return {**t, "title": quoted[2]} if quoted and norm(quoted[1]) == norm(lead) else t
     title = SHOUTS.sub("", t["title"]).strip() or t["title"]
     parts = re.split(r"\s+[-\u2013\u2014]\s+", title, maxsplit=1)
     if len(parts) == 2 and all(norm(p) for p in parts):

@@ -941,12 +941,12 @@ class Muse:
     """AudioMuse-AI's API. near: {model: {song ID: distance}}, or the error it answers with."""
 
     def __init__(self, monkeypatch, musicnn, dclap):
-        self.musicnn, self.dclap, self.asked = musicnn, dclap, []
+        self.musicnn, self.dclap, self.words, self.asked = musicnn, dclap, {}, []
         monkeypatch.setattr(sound, "http_json", self)
 
     def __call__(self, method, url, *, headers, params=None, body=None):
         self.asked.append((method, url, headers, params or body))
-        said = self.dclap if "clap" in url else self.musicnn
+        said = self.words if url.endswith("clap/search") else self.dclap if "clap" in url else self.musicnn
         if isinstance(said, Exception):
             raise said
         rows = [{"item_id": i, "distance": d, "similarity": 1 - d} for i, d in said.items()]
@@ -1040,4 +1040,46 @@ def test_a_listeners_upload_isnt_by_the_listener(title, by, becomes):
     t = {"title": title, "artists": [{"name": by}], "videoType": gather.UPLOADED}
     got = gather.uploaded(t, {"artist 05"})
     assert (got and (got["artists"][0]["name"], got["title"])) == becomes
-    assert gather.uploaded({**t, "videoType": "MUSIC_VIDEO_TYPE_ATV"}, set())["title"] == title
+    t = {"title": "Example Band - Night Drive", "artists": [{"name": by}], "videoType": "MUSIC_VIDEO_TYPE_ATV"}
+    assert gather.uploaded(t, set()) == t
+
+
+def test_a_style_steers_what_sounds_alike(monkeypatch):
+    m = Muse(monkeypatch, {"a": 0.1, "b": 0.2, "c": 0.3}, {"a": 0.1, "b": 0.2, "c": 0.3})
+    m.words = {"c": 0.1, "b": 0.5, "a": 0.9, "s": 0}
+    muse = sound.AudioMuse("http://am")
+    assert muse.alike("s", 60, 60)[0] == ["a", "b", "c"] and len(m.asked) == 2
+    assert muse.alike("s", 60, 60, "disco", 80)[0] == ["c", "b", "a"]
+    assert m.asked[-1][:2] == ("POST", "http://am/api/clap/search") and m.asked[-1][3]["query"] == "disco"
+    m.asked.clear()
+    assert muse.alike("s", 60, 60, "disco", 100)[0] == ["c", "b", "a"] and len(m.asked) == 1
+    m.words = {}
+    assert muse.alike("s", 60, 60, "disco") == (["a", "b", "c"], ["AudioMuse-AI found nothing for the style 'disco'"])
+
+
+def test_a_radio_with_a_style(listening, capsys, monkeypatch, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        listening.run("--style", "disco")
+    assert "a style needs AudioMuse-AI" in str(e.value.code)
+    with open(tmp_path / "c.toml", "a") as f:
+        f.write('[audiomuse]\nurl = "http://am"\n')
+    near = {f"x{n}": n / 10 for n in range(6)}
+    m = Muse(monkeypatch, near, near)
+    m.words = {"x0": 0.1}
+    listening.lib.songs = lambda ids: [{**alike((f"By {i}", f"Song {i}"))[0], "server_song_id": i} for i in ids]
+    real, usual = tools.gather, Entry(1, "Example Band", "Night Drive")
+    monkeypatch.setattr(
+        radio.tools, "gather", lambda cfg, user, name, start, depth: real(cfg, user, name, usual, depth)
+    )
+    listening.run("--style", " disco ")
+    out = capsys.readouterr().out
+    assert "By x0 - Song x0, By x1 - Song x1, By x2 - Song x2, By x3 - Song x3\n" in out and "Night Drive, disco  (" in out
+    m.musicnn = m.dclap = m.words = HttpError(500, "http://am")
+    listening.run("--style", "disco")
+    assert "so the style isn't used" in capsys.readouterr().out
+
+
+def test_an_artists_own_video_loses_the_quotes():
+    t = {"title": 'EXAMPLE BAND "NIGHT DRIVE"', "artists": [{"name": "Example Band"}]}
+    assert gather.uploaded(t, set())["title"] == "NIGHT DRIVE"
+    assert gather.uploaded({**t, "title": 'Another "Night Drive"'}, set())["title"] == 'Another "Night Drive"'

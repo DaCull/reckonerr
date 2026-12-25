@@ -71,11 +71,23 @@ class AudioMuse:
                 out[there] = min(far(r), out.get(there, math.inf))
         return out
 
-    def alike(self, song_id, count, mix):
+    def _style(self, song_id, style):
+        """The songs that sound like a word or a few: "disco"."""
+        said = self._call("POST", "clap/search", body={"query": style, "limit": LISTED})
+        rows = said.get("results") if isinstance(said, dict) else None
+        return self._distances(rows, song_id, lambda r: -r["similarity"] if _number(r.get("similarity")) else None)
+
+    def alike(self, song_id, count, mix, style="", style_share=50):
         """([IDs of the songs that sound most like this one, closest first], [notes]).
-        mix: DCLAP's share, 0-100. One model is enough if the other has no answer."""
+        mix: DCLAP's share, 0-100. One model is enough if the other has no answer.
+        style: words the songs should sound like as well, which count for style_share, 0-100."""
         lists, shares, notes, failed = [], [], [], None
-        for model, ask, share in (("MusiCNN", self._musicnn, 100 - mix), ("DCLAP", self._dclap, mix)):
+        rest = 1 - style_share / 100 if style else 1
+        for model, ask, share in (
+            ("MusiCNN", self._musicnn, (100 - mix) * rest),
+            ("DCLAP", self._dclap, mix * rest),
+            ("text search", lambda s: self._style(s, style), style_share if style else 0),
+        ):
             if not share:
                 continue
             try:
@@ -88,6 +100,8 @@ class AudioMuse:
                 failed = e
                 notes.append(f"{self.name}'s {model} didn't answer (HTTP {e.status})")
                 continue
+            if ask not in (self._musicnn, self._dclap) and not found:
+                notes.append(f"{self.name} found nothing for the style {style!r}")
             lists.append(found)
             shares.append(share)
         if failed and not any(lists):

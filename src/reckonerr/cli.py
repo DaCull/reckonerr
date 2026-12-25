@@ -496,7 +496,7 @@ def cmd_radio(ctx, args):
     runs, said = [], set()
     for label, one in tries:
         print(f"asking around{' (' + label + ')' if label else ''}...", file=sys.stderr)
-        p = maker.prepare([args.start, *(args.also or [])], one, fresh=args.fresh and not runs)
+        p = maker.prepare([args.start, *(args.also or [])], one, style=args.style, fresh=args.fresh and not runs)
         for note in p.notes:
             if note not in said:
                 said.add(note)
@@ -519,7 +519,9 @@ def cmd_radio(ctx, args):
                     more += f"; goes with {len(a.starts)} of {len(p.titles)}"
                 start = radio.artist_key(a.name) in p.homes
                 print(f"  {a.fit:.2f}  {a.name}  ({'a start' if start else places + more})")
-        print(f"\n{label + ': ' if label else ''}radio for {p.starts[0].artist} - {p.starts[0].title}  (* you own it)")
+        style = f", {args.style.strip()}" if args.style.strip() else ""
+        what = f"{p.starts[0].artist} - {p.starts[0].title}{style}"
+        print(f"\n{label + ': ' if label else ''}radio for {what}  (* you own it)")
         for n, (start, there) in enumerate(zip(p.starts, p.start_ids, strict=True), 1):
             print(f"{'*' if there else ' '}{n:>3}. {start.artist} - {start.title}\n        a starting song")
         if p.helpers:
@@ -671,6 +673,8 @@ def main(argv=None):
     p.add_argument("start", help='the starting song: "Artist - Title"')
     p.add_argument("--with", action="append", dest="also", metavar="SONG",
                    help="another starting song, up to four: what they have in common counts most")  # fmt: skip
+    p.add_argument("--style", default="", metavar="WORDS",
+                   help='which side of the song you mean, such as "disco" (needs AudioMuse-AI)')  # fmt: skip
     p.add_argument("--user", help="whose library and taste (default: the only user)")
     p.add_argument("--new", help="local, mixed, new, ignore (default), or the share of new songs, 0-100")
     p.add_argument("--distance", help="how far from the starting artist, 0-100 (default 10)")

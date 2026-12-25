@@ -31,6 +31,7 @@ MOST_STARTS = 5
 NEW = {"local": 0, "mixed": 50, "new": 100, "ignore": None}
 HEARD = 60  # songs that sound alike to ask for
 HELPER = 0.5  # what a song that only sounds like a starting song counts as one
+MORE_HELPERS = 4  # how many there are if they're all there is to go on, or have a style to bring in
 NEAR_PLACES = 5  # a service's 6th closest artist counts half as much as its closest
 
 
@@ -50,6 +51,7 @@ class Settings:
     weight_echoes: int = 100  # a song that keeps coming back in what's played after those
     weight_sound: int = 100  # owned songs that sound like the starting one
     sound_mix: int = 60  # with [audiomuse]: 0: its MusiCNN model alone decides, 100: its DCLAP model
+    weight_style: int = 50  # with a style: 0: only the sound of the starting song counts, 100: only the style
     sound_starts: int = 2  # how many of those are starting songs too, for less
     artist_only: int = 35  # how much a song counts that nothing but its artist speaks for
     weight_familiarity: int = 40
@@ -111,7 +113,7 @@ class Artist:
 
 
 VERSIONS = {"live", "remix", "karaoke", "cover", "instrumental", "demo", "acoustic", "tribute", "slowed", "sped",
-            "nightcore", "8d", "acapella", "reprise", "rehearsal", "commentary", "skit", "rework", "recorded",
+            "nightcore", "8d", "vivo", "acapella", "reprise", "rehearsal", "commentary", "skit", "rework", "recorded",
             "rerecorded", "piano", "orchestral", "mix", "version", "revision", "outtake", "session", "sessions",
             "bootleg", "medley", "interview", "interviewed", "club"}  # fmt: skip
 
@@ -473,9 +475,10 @@ def library(server, artists, songs, starts, *, add):
                 found.owned = e
 
 
-def hear(server, starts, start_ids, listener=None, mix=60):
+def hear(server, starts, start_ids, listener=None, **how):
     """({starting song: the owned songs that sound like it, closest first}, [notes]).
-    listener: AudioMuse-AI itself, asked first; else, or if it fails, what the server says."""
+    listener: AudioMuse-AI itself, asked first; else, or if it fails, what the server says.
+    how: what the listener should go by (sound.AudioMuse.alike)."""
     heard, notes = {}, []
     if not listener and SOUND not in server.can:
         return heard, notes
@@ -485,7 +488,7 @@ def hear(server, starts, start_ids, listener=None, mix=60):
             continue
         if listener:
             try:
-                ids, said = listener.alike(there, HEARD, mix)
+                ids, said = listener.alike(there, HEARD, **how)
                 found = server.songs(ids)
                 notes += [f"{start.title}: {n}" for n in said]
                 if found:
@@ -495,7 +498,8 @@ def hear(server, starts, start_ids, listener=None, mix=60):
                 continue
             except Exception as e:  # noqa: BLE001 - the server may have a plugin
                 why = f"HTTP {e.status}" if getattr(e, "status", None) else type(e).__name__
-                notes.append(f"{listener.name} didn't answer ({why})")
+                lost = ", so the style isn't used" if how.get("style") else ""
+                notes.append(f"{listener.name} didn't answer ({why}){lost}")
                 listener = None
                 if SOUND not in server.can:
                     break
@@ -578,6 +582,7 @@ class Prepared:
     notes: list
     each: list  # the artists for each starting song and helper alone (one: the same as artists)
     helpers: list = field(default_factory=list)  # of Entry: owned songs that sound like the starting ones
+    helping: float = HELPER  # what each of those counts, next to a starting song
     listened: list = field(default_factory=list)  # which starting songs were compared by sound
 
     @property
@@ -590,7 +595,7 @@ class Prepared:
 
     @property
     def weights(self):
-        return [1.0] * len(self.starts) + [HELPER] * len(self.helpers)
+        return [1.0] * len(self.starts) + [self.helping] * len(self.helpers)
 
 
 class Radio:
@@ -639,8 +644,12 @@ class Radio:
                 start.mbid, start_id = start.mbid or there.get("mbid"), start_id or there.get("server_song_id")
         return start, start_id, [note] if note else []
 
-    def prepare(self, texts, settings, *, fresh=False):
-        """texts: the starting songs, "Artist - Title"; the first gives the radio its name."""
+    def prepare(self, texts, settings, *, style="", fresh=False):
+        """texts: the starting songs, "Artist - Title"; the first gives the radio its name.
+        style: a word or a few that say which side of them is meant, such as "disco"."""
+        listener, style = sound.connect(self.cfg), " ".join(style.split())
+        if style and not (listener and settings.weight_sound and settings.sound_starts):
+            raise ValueError("a style needs AudioMuse-AI ([audiomuse]), and weight_sound and sound_starts above 0")
         services = [s for s in tools.GATHERERS if getattr(settings, f"weight_{s}")]
         if not services:
             raise ValueError("every service is turned off (weight_deezer and the others are 0)")
@@ -652,15 +661,17 @@ class Radio:
                 found.append((start, start_id, notes))
         if len(found) > MOST_STARTS:
             raise ValueError(f"{len(found)} starting songs are too many: {MOST_STARTS} at most")
-        pools, notes, used, heard, also = [], [], set(), {}, []
+        pools, notes, used, heard, also, unknown = [], [], set(), {}, [], 0
         starts = [f[0] for f in found]
         if settings.weight_sound:
-            heard, notes = hear(self.server, starts, [f[1] for f in found], sound.connect(self.cfg), settings.sound_mix)
+            how = {"mix": settings.sound_mix, "style": style, "style_share": settings.weight_style}
+            heard, notes = hear(self.server, starts, [f[1] for f in found], listener, **how)
         # some of them no service knows: then the next one is tried
-        could, tried = helpers(heard, starts, 2 * settings.sound_starts), []
+        could, tried = helpers(heard, starts, 2 * MORE_HELPERS if settings.sound_starts else 0), []
+        wanted = max(settings.sound_starts, MORE_HELPERS if style else 0)
         for start, _, said in itertools.chain(found, ((e, None, []) for e in could)):
             helping = len(pools) >= len(found)
-            if helping and len(also) == settings.sound_starts:
+            if helping and len(also) >= wanted:
                 break
             answers, more = self.gather(start, services, 2 if settings.distance >= FAR else 1, fresh=fresh)
             which = f"{start.title}: " if len(found) + len(could) > 1 else ""
@@ -669,6 +680,9 @@ class Radio:
                     tried.append(start.title)
                     continue
                 notes.append(f"{which}no service has anything for this song")
+                unknown += 1
+                if unknown == len(found):  # the helpers are all there is: a few more can agree on something
+                    wanted = max(wanted, MORE_HELPERS)
             notes += [which + n for n in said + more]
             used |= set(answers)
             also += [start] if helping else []
@@ -691,7 +705,8 @@ class Radio:
             s.recent = any((who, title_key(s.title)) in lately for who in credited(s.artist) | {s.by})
         each = [some for _, some, _ in pools]
         ids = [f[1] for f in found]
-        return Prepared(starts, ids, artists, songs, sorted(used), notes, each, also, sorted(heard))
+        counts = 1.0 if style and heard else HELPER
+        return Prepared(starts, ids, artists, songs, sorted(used), notes, each, also, counts, sorted(heard))
 
 
 def play(p, settings, seed):
