@@ -1073,7 +1073,8 @@ def test_a_radio_with_a_style(listening, capsys, monkeypatch, tmp_path):
     )
     listening.run("--style", " disco ")
     out = capsys.readouterr().out
-    assert "By x0 - Song x0, By x1 - Song x1, By x2 - Song x2, By x3 - Song x3\n" in out and "Night Drive, disco  (" in out
+    assert "By x0 - Song x0, By x1 - Song x1, By x2 - Song x2, By x3 - Song x3\n" in out
+    assert "Night Drive, disco  (" in out
     m.musicnn = m.dclap = m.words = HttpError(500, "http://am")
     listening.run("--style", "disco")
     assert "so the style isn't used" in capsys.readouterr().out
