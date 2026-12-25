@@ -55,6 +55,11 @@ class MusicServer:
         playlist_entries has them; None if nothing listens for this server just now."""
         return
 
+    def songs(self, song_ids):
+        """These songs as playlist_entries has them, in order, without those that this user
+        can't see."""
+        raise NotImplementedError
+
     def song_there(self, song_id):
         """Whether this song could be in a playlist: the server has it, and its file isn't
         missing just now. An error is raised, never a False."""
@@ -160,6 +165,19 @@ class Navidrome(MusicServer):
                 return None
             raise
         return [self._entry(m["entry"]) for m in found if (m.get("entry") or {}).get("id") not in (None, song_id)]
+
+    def songs(self, song_ids):
+        out = []
+        for song_id in song_ids:
+            try:
+                song = self._call("getSong", id=song_id).get("song") or {}
+            except SubsonicError as e:
+                if e.code == NOT_FOUND:
+                    continue
+                raise
+            if song.get("id"):
+                out.append(self._entry(song))
+        return out
 
     def song_there(self, song_id):
         """A song whose file is missing (a mount is down, say) disappears from playlists,

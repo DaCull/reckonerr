@@ -10,6 +10,7 @@ owned: that's a quota, applied when the songs are drawn."""
 
 import contextlib
 import dataclasses
+import itertools
 import math
 import random
 import re
@@ -17,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import __version__, tools
+from . import __version__, sound, tools
 from .gather import EXTRA, NotFound, artist_key, credited, first_credited, title_key
 from .servers import SOUND
 from .sources import Entry
@@ -48,6 +49,7 @@ class Settings:
     weight_named: int = 100  # a service plays this very song after the starting one
     weight_echoes: int = 100  # a song that keeps coming back in what's played after those
     weight_sound: int = 100  # owned songs that sound like the starting one
+    sound_mix: int = 60  # with [audiomuse]: 0: its MusiCNN model alone decides, 100: its DCLAP model
     sound_starts: int = 2  # how many of those are starting songs too, for less
     artist_only: int = 35  # how much a song counts that nothing but its artist speaks for
     weight_familiarity: int = 40
@@ -471,15 +473,32 @@ def library(server, artists, songs, starts, *, add):
                 found.owned = e
 
 
-def hear(server, starts, start_ids):
-    """({starting song: the owned songs that sound like it, closest first}, [notes])"""
+def hear(server, starts, start_ids, listener=None, mix=60):
+    """({starting song: the owned songs that sound like it, closest first}, [notes]).
+    listener: AudioMuse-AI itself, asked first; else, or if it fails, what the server says."""
     heard, notes = {}, []
-    if SOUND not in server.can:
+    if not listener and SOUND not in server.can:
         return heard, notes
     for i, (start, there) in enumerate(zip(starts, start_ids, strict=True)):
         if not there:
             notes.append(f"{start.title} isn't in your library, so nothing could be compared with its sound")
             continue
+        if listener:
+            try:
+                ids, said = listener.alike(there, HEARD, mix)
+                found = server.songs(ids)
+                notes += [f"{start.title}: {n}" for n in said]
+                if found:
+                    heard[i] = found
+                else:
+                    notes.append(f"{start.title}: {listener.name} has nothing that sounds like it, or hasn't heard it")
+                continue
+            except Exception as e:  # noqa: BLE001 - the server may have a plugin
+                why = f"HTTP {e.status}" if getattr(e, "status", None) else type(e).__name__
+                notes.append(f"{listener.name} didn't answer ({why})")
+                listener = None
+                if SOUND not in server.can:
+                    break
         try:
             found = server.sounds_like(there, HEARD)
         except Exception as e:  # noqa: BLE001 - the services carry on
@@ -505,10 +524,12 @@ def helpers(heard, starts, count):
     homes = set().union(*(credited(s.artist) for s in starts))
     points, entries = {}, {}
     for songs in heard.values():
+        once = set()  # a song owned on several albums has one say, that of its closest copy
         for place, e in enumerate(songs):
             who, title = artist_key(first_credited(e["artist"])), title_key(e["title"])
             plain = title and not version_of(e["title"]) and not SEASONAL.search(f"{e['title']} {e.get('album') or ''}")
-            if who and plain and not credited(e["artist"]) & homes:
+            if who and plain and (who, title) not in once and not credited(e["artist"]) & homes:
+                once.add((who, title))
                 entries.setdefault((who, title), e)
                 points[who, title] = points.get((who, title), 0) + closeness(place)
     out, taken = [], set()
@@ -634,16 +655,26 @@ class Radio:
         pools, notes, used, heard, also = [], [], set(), {}, []
         starts = [f[0] for f in found]
         if settings.weight_sound:
-            heard, notes = hear(self.server, starts, [f[1] for f in found])
-            also = helpers(heard, starts, settings.sound_starts)
-        for start, _, said in found + [(e, None, []) for e in also]:
+            heard, notes = hear(self.server, starts, [f[1] for f in found], sound.connect(self.cfg), settings.sound_mix)
+        # some of them no service knows: then the next one is tried
+        could, tried = helpers(heard, starts, 2 * settings.sound_starts), []
+        for start, _, said in itertools.chain(found, ((e, None, []) for e in could)):
+            helping = len(pools) >= len(found)
+            if helping and len(also) == settings.sound_starts:
+                break
             answers, more = self.gather(start, services, 2 if settings.distance >= FAR else 1, fresh=fresh)
-            which = f"{start.title}: " if len(found) + len(also) > 1 else ""
-            notes += [which + n for n in said + more]
+            which = f"{start.title}: " if len(found) + len(could) > 1 else ""
             if not any(a["artists"] or a["songs"] for a in answers.values()):
+                if helping:
+                    tried.append(start.title)
+                    continue
                 notes.append(f"{which}no service has anything for this song")
+            notes += [which + n for n in said + more]
             used |= set(answers)
+            also += [start] if helping else []
             pools.append((start, *pool(start, answers)))
+        if tried:
+            notes.append(f"no service knows {', '.join(tried)}, so it didn't help")
         owned_too = settings.new is not None
         if not any(songs or len(artists) > 1 for _, artists, songs in pools) and not (heard and owned_too):
             raise ValueError("no service has anything to go on: " + "; ".join(notes))

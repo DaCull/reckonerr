@@ -11,6 +11,12 @@ url = "http://navidrome:4533"
 [listenbrainz]
 url = "https://api.listenbrainz.org"
 
+# Optional: ask AudioMuse-AI itself which songs sound alike (the radio). The token is its
+# API_TOKEN, which is as good as its admin password; $RECKONERR_AUDIOMUSE_API_TOKEN works too.
+# [audiomuse]
+# url = "http://audiomuse:8000"
+# api_token = ""
+
 # What `import run` does at each confidence: fetch, review (held in trawlerr until
 # you answer with `reckonerr import review`) or skip. `import apply` fetches everything.
 [import]

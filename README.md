@@ -4,7 +4,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.13, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.14, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -209,7 +209,11 @@ that go with more than one of them then come first.
 
 **If Navidrome can tell which songs sound alike**, the radio uses that too, for starting
 songs you own. It needs [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its
-Navidrome plugin; there's nothing to set here. The owned songs that sound most like the
+Navidrome plugin; there's nothing to set here. It's better to let reckonerr ask AudioMuse-AI
+itself (`[audiomuse]` in the config): it has two models, the plugin passes on only one of
+them, and songs that both find close are better matches than either model's own. Its API
+token can do everything an AudioMuse-AI admin can, so keep the config file to yourself. If
+it doesn't answer, the plugin is asked instead. The owned songs that sound most like the
 starting one can be played themselves (with `--new` set to anything but `ignore`), and the
 best two, by other artists, become starting songs as well, for half as much. That way a
 song that no service knows still gets a radio, with songs you don't have yet.
@@ -243,7 +247,8 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `agreement` | 50 | how much more an artist counts that several services relate |
 | `weight_named` | 100 | a service would play this very song next |
 | `weight_echoes` | 100 | the song keeps coming back in what's played after those |
-| `weight_sound` | 100 | an owned song sounds like the starting one; 0: Navidrome isn't asked |
+| `weight_sound` | 100 | an owned song sounds like the starting one; 0: nobody is asked |
+| `sound_mix` | 60 | with `[audiomuse]`: 0: only its MusiCNN model decides (the broad kind of music), 100: only DCLAP (the finer style) |
 | `sound_starts` | 2 | how many of those are starting songs too (0 to 4); each takes about as long to ask about as the first |
 | `artist_only` | 35 | how much a song still counts that no service named, only its artist; raise it for more deep cuts, 0 leaves such songs out |
 | `weight_familiarity` | 40 | how much `familiarity` matters |

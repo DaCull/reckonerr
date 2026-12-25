@@ -31,6 +31,15 @@ class ListenBrainz:
 
 
 @dataclass
+class AudioMuse:
+    """AudioMuse-AI, asked directly which songs sound alike. Without it the radio uses what
+    the music server's own plugin says, if it has one."""
+
+    url: str = ""
+    api_token: str = ""
+
+
+@dataclass
 class Import:
     """What `import run` does with a track at each confidence: fetch it, hold it for
     your review in trawlerr, or skip it. (`import apply` fetches everything: you've
@@ -154,6 +163,7 @@ class Config:
     trawlerr: Trawlerr = field(default_factory=Trawlerr)
     navidrome: Navidrome = field(default_factory=Navidrome)
     listenbrainz: ListenBrainz = field(default_factory=ListenBrainz)
+    audiomuse: AudioMuse = field(default_factory=AudioMuse)
     state: State = field(default_factory=State)
     import_: Import = field(default_factory=Import)
     review: Review = field(default_factory=Review)
@@ -286,6 +296,7 @@ def load(path=None):
         for key, value in values.items():
             setattr(target, key, value)
     cfg.trawlerr.api_key = os.environ.get("RECKONERR_TRAWLERR_API_KEY", cfg.trawlerr.api_key)
+    cfg.audiomuse.api_token = os.environ.get("RECKONERR_AUDIOMUSE_API_TOKEN", cfg.audiomuse.api_token)
     return cfg
 
 

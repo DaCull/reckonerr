@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from . import __version__, api, config, fetching, importer, radio, servers, subscriptions, tools
+from . import __version__, api, config, fetching, importer, radio, servers, sound, subscriptions, tools
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
@@ -261,6 +261,12 @@ def cmd_check_config(ctx, _args):
         except Exception as e:  # noqa: BLE001
             print(f"navidrome: key for {u.name} failed ({e})")
             bad.append(u.name)
+    if listener := sound.connect(ctx.cfg):
+        try:
+            print(f"audiomuse: {listener.ping()} songs to compare at {ctx.cfg.audiomuse.url}")
+        except Exception as e:  # noqa: BLE001
+            print(f"audiomuse: failed ({e})")
+            bad.append("audiomuse")
     print("config OK" if not bad else "config has problems")
     return 1 if bad else 0
 

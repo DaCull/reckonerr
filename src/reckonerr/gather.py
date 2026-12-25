@@ -197,6 +197,37 @@ def deezer(request):
 
 
 # -- YouTube Music -----------------------------------------------------------------------------
+UPLOADED = "MUSIC_VIDEO_TYPE_UGC"  # put there by a listener: its "artist" is whoever that was
+SHOUTS = re.compile(
+    r"\s*[(\[][^)\]]*(?:\b(?:19|20)\d\d\b|\bclassic\b|\bofficial\b|\bvinyl\b|\bh[dq]\b)[^)\]]*[)\]]", re.I
+)
+
+
+def uploaded(t, artists):
+    """A listener's upload with the artist its title names, or None if it can't be told.
+    artists: the keys of those known to be artists. Any other track as it is."""
+    if t.get("videoType") != UPLOADED or not t.get("title"):
+        return t
+    title = SHOUTS.sub("", t["title"]).strip() or t["title"]
+    parts = re.split(r"\s+[-\u2013\u2014]\s+", title, maxsplit=1)
+    if len(parts) == 2 and all(norm(p) for p in parts):
+        return {**t, "title": parts[1].strip(), "artists": [{"name": parts[0].strip()}]}
+    who = ((t.get("artists") or [{}])[0].get("name") or "").strip()
+    if len(norm(title)) > len(norm(who)) and norm(title).startswith(norm(who) + " "):  # Example Band "Night Drive"
+        rest = (
+            title[len(who) :].strip(" \"'\u201c\u201d\u2018\u2019:|-")
+            if title.casefold().startswith(who.casefold())
+            else ""
+        )
+        return {**t, "title": rest or title}
+    return t if artist_key(who) in artists else None
+
+
+def _sorted_out(tracks):
+    real = {artist_key(a.get("name")) for t in tracks if t.get("videoType") != UPLOADED for a in t.get("artists") or []}
+    return [x for x in (uploaded(t, real) for t in tracks) if x]
+
+
 def youtube(request):
     """What it plays after the starting song, and its related artists."""
     try:
@@ -221,6 +252,7 @@ def youtube(request):
     if not hit:
         raise NotFound
     tracks = yt.get_watch_playlist(videoId=hit["videoId"], radio=True, limit=50).get("tracks") or []
+    tracks = _sorted_out(tracks)
 
     def lead(t):
         return ((t.get("artists") or [{}])[0].get("name") or "").strip()
@@ -241,7 +273,7 @@ def youtube(request):
         if not page:
             continue
         lists_read += 1
-        named = [x for x in page.get("tracks") or [] if lead(x) and x.get("title") and not fits(x)]
+        named = [x for x in _sorted_out(page.get("tracks") or []) if lead(x) and x.get("title") and not fits(x)]
         here = {(artist_key(lead(x)), title_key(x["title"])): x for x in named}
         here.pop((artist_key(lead(t)), title_key(t["title"])), None)
         for key, x in here.items():

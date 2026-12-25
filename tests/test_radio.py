@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reckonerr import cli, config, gather, radio, servers, tools
+from reckonerr import cli, config, gather, radio, servers, sound, tools
 from reckonerr.gather import NotFound, artist_key, credited, is_it, title_key
 from reckonerr.sources import Entry
 from reckonerr.state import State
@@ -932,3 +932,112 @@ def test_songs_that_sound_alike_play_on_when_every_service_is_down(listening, ca
     with pytest.raises(SystemExit) as e:  # without looking at the library there's nothing to go on
         listening.run()
     assert "no service has anything to go on" in str(e.value.code)
+
+
+# -- AudioMuse-AI itself ---------------------------------------------------------------------------
+
+
+class Muse:
+    """AudioMuse-AI's API. near: {model: {song ID: distance}}, or the error it answers with."""
+
+    def __init__(self, monkeypatch, musicnn, dclap):
+        self.musicnn, self.dclap, self.asked = musicnn, dclap, []
+        monkeypatch.setattr(sound, "http_json", self)
+
+    def __call__(self, method, url, *, headers, params=None, body=None):
+        self.asked.append((method, url, headers, params or body))
+        said = self.dclap if "clap" in url else self.musicnn
+        if isinstance(said, Exception):
+            raise said
+        rows = [{"item_id": i, "distance": d, "similarity": 1 - d} for i, d in said.items()]
+        return {"results": [*rows, {"item_id": None}, "odd"]} if "clap" in url else rows
+
+
+def test_both_models_together(monkeypatch):
+    m = Muse(monkeypatch, {"a": 0.1, "b": 0.2, "c": 0.9, "self": 0}, {"d": 0.50, "b": 0.51, "a": 0.59, "self": 0})
+    muse = sound.AudioMuse("http://am:8000/", "tok")
+    assert muse.alike("self", 60, 60) == (["b", "a", "d", "c"], [])  # what both find close comes first
+    assert [a[:2] for a in m.asked] == [
+        ("GET", "http://am:8000/api/similar_tracks"), ("POST", "http://am:8000/api/clap/search_by_song"),
+    ]  # fmt: skip
+    assert all(a[2] == {"Authorization": "Bearer tok"} and a[3]["item_id"] == "self" for a in m.asked)
+    m.asked.clear()
+    assert muse.alike("self", 2, 0)[0] == ["a", "b"] and muse.alike("self", 1, 100)[0] == ["d"]
+    assert len(m.asked) == 2  # a model without a share isn't asked
+
+
+def test_one_model_is_enough(monkeypatch):
+    m = Muse(monkeypatch, {"a": 0.1, "b": 0.2}, HttpError(503, "u"))
+    muse = sound.AudioMuse("http://am")
+    assert muse.alike("s", 60, 60) == (["a", "b"], ["AudioMuse-AI's DCLAP didn't answer (HTTP 503)"])
+    m.dclap = HttpError(404, "u")  # not analysed by that one
+    assert muse.alike("s", 60, 60) == (["a", "b"], [])
+    m.musicnn = HttpError(404, "u")
+    assert muse.alike("s", 60, 60) == ([], [])
+    m.musicnn = HttpError(500, "u")
+    with pytest.raises(HttpError):
+        muse.alike("s", 60, 60)
+
+
+def test_audiomuse_first_then_the_servers_plugin(listening, capsys, monkeypatch, tmp_path):
+    with open(tmp_path / "c.toml", "a") as f:
+        f.write('[audiomuse]\nurl = "http://am"\napi_token = "tok"\n')
+    m = Muse(monkeypatch, {"x1": 0.1, "x2": 0.2}, {"x1": 0.1, "x2": 0.2})
+    listening.lib.songs = lambda ids: [
+        {**alike(("Fifth", "Heard Directly"))[0], "server_song_id": i} for i in ids if i == "x1"
+    ]
+    listening.run("--new", "local")
+    out = capsys.readouterr().out
+    assert "helped by songs of yours that sound alike: Fifth - Heard Directly" in out and "Loud One" not in out
+    m.musicnn = m.dclap = HttpError(401, "http://am")
+    listening.run("--new", "local")
+    out = capsys.readouterr().out
+    assert "note: AudioMuse-AI didn't answer (HTTP 401)" in out and "Loud One" in out
+
+
+def test_a_songs_copies_have_one_say():
+    start = [Entry(1, "Example Band", "Night Drive")]
+    found = alike(("Closest", "One"), ("Often", "Owned"), ("Often", "Owned"), ("Often", "Owned"))
+    assert [e.title for e in radio.helpers({0: found}, start, 1)] == ["One"]
+
+
+def test_a_helper_nobody_knows_gives_way_to_the_next(listening, capsys, monkeypatch):
+    real = tools.gather
+
+    def gather_(cfg, user, name, start, depth):
+        if start.title == "Loud One":
+            raise NotFound("no")
+        return real(cfg, user, name, Entry(1, "Example Band", "Night Drive"), depth)
+
+    monkeypatch.setattr(radio.tools, "gather", gather_)
+    listening.run()
+    out = capsys.readouterr().out
+    assert "sound alike: Far Away - Similar, Fourth - Other" in out
+    assert "note: no service knows Loud One, so it didn't help" in out
+
+
+def test_navidrome_looks_songs_up(monkeypatch):
+    def web(method, url, *, params=None, retries=0):
+        if params["id"] == "gone":
+            return {"subsonic-response": {"status": "failed", "error": {"code": 70, "message": "not found"}}}
+        return {"subsonic-response": {"status": "ok", "song": {"id": params["id"], "title": "T", "artist": "X"}}}
+
+    monkeypatch.setattr(servers, "http_json", web)
+    assert [e["server_song_id"] for e in servers.Navidrome("http://nd", "k").songs(["b", "gone", "a"])] == ["b", "a"]
+
+
+@pytest.mark.parametrize(
+    ("title", "by", "becomes"),
+    [
+        ("Example Band - Night Drive (1995 CLASSIC)", "Some Uploader", ("Example Band", "Night Drive")),
+        ("Example Band - Part One - Night Drive", "Some Uploader", ("Example Band", "Part One - Night Drive")),
+        ('EXAMPLE BAND "NIGHT DRIVE"', "Example Band", ("Example Band", "NIGHT DRIVE")),
+        ("Night Drive", "Artist 05", ("Artist 05", "Night Drive")),  # known to be an artist
+        ("Example Band Night Drive", "Some Uploader", None),  # who made it can't be told
+    ],
+)
+def test_a_listeners_upload_isnt_by_the_listener(title, by, becomes):
+    t = {"title": title, "artists": [{"name": by}], "videoType": gather.UPLOADED}
+    got = gather.uploaded(t, {"artist 05"})
+    assert (got and (got["artists"][0]["name"], got["title"])) == becomes
+    assert gather.uploaded({**t, "videoType": "MUSIC_VIDEO_TYPE_ATV"}, set())["title"] == title
