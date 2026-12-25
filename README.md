@@ -262,6 +262,7 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
 | `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |
+| `listenbrainz_songs` | 0 | 1: also ask ListenBrainz for each artist's songs, not only which artists go together: a request per artist, so it takes much longer and changes little. Always done if Deezer is off |
 | `weight_deezer`, `weight_youtube`, `weight_listenbrainz` | 100 | how much each service counts; 0: it isn't asked |
 
 The defaults are first guesses, and what a number means may still be adjusted. YouTube

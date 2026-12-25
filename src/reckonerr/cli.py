@@ -534,6 +534,12 @@ def cmd_radio(ctx, args):
         )
         for note in notes:
             print(f"note: {note}")
+    for label, _, p, _, _ in runs:
+        parts = ", ".join(f"{name} {s:.0f}" for name, s in p.took.items() if s >= 0.5)
+        each = ", ".join(f"{radio.SAID[name]} {s:.0f}" for name, s in p.services_took.items())
+        print(f"\n{label + ': ' if label else ''}took {sum(p.took.values()):.0f} s" + (f": {parts}" if parts else ""))
+        if each:
+            print(f"slowest answer of each service, in seconds: {each}")
     if len(runs) > 1:
         print("\nin common with the one before:")
         for (_, _, _, before, _), (label, _, _, songs, _) in itertools.pairwise(runs):
@@ -566,6 +572,7 @@ def _radio_gathered(p):
             {k: dataclasses.asdict(a) | {"unordered": sorted(a.unordered)} for k, a in some.items()}
             for some in [p.artists, *p.each]
         ],  # all together, then for each starting song
+        "took": p.took | {"slowest": p.services_took},
         "songs": [dataclasses.asdict(s) for s in p.songs.values()],
     }
 
@@ -583,6 +590,7 @@ def _radio_json(run, seed):
              "server_song_id": (s.owned or {}).get("server_song_id"), "score": round(s.score, 4), "parts": s.parts,
              "reason": radio.why(s, p.artists[s.by], p.homes, p.titles)} for s in songs
         ],
+        "took": p.took | {"slowest": p.services_took},
         "notes": p.notes + notes,
     }  # fmt: skip
 

@@ -20,6 +20,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
 from .util import http_json, norm
 
@@ -29,6 +30,7 @@ PAUSE_S = {"musicbrainz.org": 1.2, "api.listenbrainz.org": 0.4, "api.deezer.com"
 RELATED, KNOWN, SECOND = 20, 25, 5  # related artists; best known songs of each; how many are followed on
 FOLLOWED = 8  # how many of the songs played after the starting one are followed on
 BROKEN = 3  # this many failures of a service in a row, and it's left alone
+AT_ONCE = 3  # requests to one service side by side (still spaced out by PAUSE_S)
 _turn, _last = threading.Lock(), {}
 
 
@@ -127,6 +129,14 @@ class Several:
             self.failed, self.in_a_row, self.last = self.failed + 1, self.in_a_row + 1, e
             return None
 
+    def map(self, call, items):
+        """call for each of these, a few at once: [what it gave, or None], in order."""
+        out = []
+        with ThreadPoolExecutor(AT_ONCE) as workers:
+            for i in range(0, len(items), AT_ONCE):
+                out += workers.map(lambda x: self.get(call, x), items[i : i + AT_ONCE])
+        return out
+
     def notes(self):
         if not self.failed:
             return []
@@ -186,8 +196,8 @@ def deezer(request):
                     everyone.append(a)
                     artists.append({"name": a["name"], "hop": 2})
     songs, tops = [], Several("artists' songs")
-    for a in everyone:
-        rows = tops.get(_deezer, f"artist/{a['id']}/top", limit=KNOWN) or []
+    lists = tops.map(lambda a: _deezer(f"artist/{a['id']}/top", limit=KNOWN), everyone)
+    for a, rows in zip(everyone, (rows or [] for rows in lists), strict=True):
         songs += [
             song(t["artist"]["name"], t["title"], by=a["name"], album=(t.get("album") or {}).get("title"),
                  length=t.get("duration"), place=i, of=len(rows))
@@ -273,8 +283,8 @@ def youtube(request):
     # coming back belongs to the same corner of music, and not only its artist does
     first = list({artist_key(lead(t)): t for t in reversed(tracks) if t.get("videoId")}.values())[::-1][:FOLLOWED]
     came, lists_read = {}, 0
-    for t in first:
-        page = follow.get(yt.get_watch_playlist, videoId=t["videoId"], radio=True, limit=50)
+    pages = follow.map(lambda t: yt.get_watch_playlist(videoId=t["videoId"], radio=True, limit=50), first)
+    for t, page in zip(first, pages, strict=True):
         if not page:
             continue
         lists_read += 1
@@ -366,8 +376,10 @@ def listenbrainz(request):
     if not artists:
         return answer(f"{name} (the artist)", [], [], ["it lists no similar artists"])
     songs, several = [], Several("artists' most played songs")
-    for mbid, lead in wanted:
-        rows = several.get(ask, f"{base}/popularity/top-recordings-for-artist/{mbid}", headers=headers) or []
+    if not request.get("songs", True):  # a request for each artist: most of the time this takes
+        return answer(f"{name} (the artist)", artists, [])
+    tops = several.map(lambda w: ask(f"{base}/popularity/top-recordings-for-artist/{w[0]}", headers=headers), wanted)
+    for (_, lead), rows in zip(wanted, tops, strict=True):
         best = {}  # most played first; the same song can be there as several recordings
         for r in rows if isinstance(rows, list) else []:
             if r.get("recording_name") and r.get("artist_name") and r.get("recording_mbid"):

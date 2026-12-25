@@ -3,6 +3,7 @@
 import json
 import statistics
 import sys
+import threading
 import types
 from types import SimpleNamespace
 
@@ -468,7 +469,7 @@ def ctx(tmp_path, monkeypatch, web, youtube):
 
 
 def test_a_preview(ctx, capsys):
-    ctx.run("--seed", "4", "--artists", "3", "--explain", "--set", "per-artist=1")
+    ctx.run(*["--seed", "4", "--artists", "3", "--explain", "--set", "per-artist=1", "--set", "listenbrainz_songs=1"])
     out = capsys.readouterr().out
     assert "*  1. Example Band - Night Drive" in out and "25 songs," in out and "--seed 4" in out
     assert "artist related on Deezer (1st)" in out and "artists, closest first" in out and "score 0." in out
@@ -791,7 +792,7 @@ def test_a_song_only_its_artist_speaks_for_comes_after_the_rest():
 def test_an_answer_with_holes_is_kept_for_a_while(tmp_path, monkeypatch):
     now, asked, notes = [10**6], [], ["2 lists couldn't be read (HTTP 503)"]
 
-    def gather_(cfg, user, name, start, depth):
+    def gather_(cfg, user, name, start, depth, **_):
         asked.append(name)
         return gather.answer("x", [{"name": "Artist 01", "hop": 1}], [], notes)
 
@@ -842,7 +843,7 @@ def listening(ctx):
 def test_songs_that_sound_alike_help(listening, capsys, monkeypatch):
     real, usual = tools.gather, Entry(1, "Example Band", "Night Drive")
     monkeypatch.setattr(
-        radio.tools, "gather", lambda cfg, user, name, start, depth: real(cfg, user, name, usual, depth)
+        radio.tools, "gather", lambda cfg, user, name, start, depth, **_: real(cfg, user, name, usual, depth)
     )
     listening.run("--artists", "40")
     out = capsys.readouterr().out
@@ -869,7 +870,7 @@ def test_songs_that_sound_alike_are_played(listening, capsys):
 def test_a_song_no_service_knows_still_has_a_radio(listening, capsys, monkeypatch):
     real = tools.gather
 
-    def gather_(cfg, user, name, start, depth):
+    def gather_(cfg, user, name, start, depth, **_):
         if start.title == "Night Drive":
             raise NotFound("no")
         return real(cfg, user, name, start, depth)
@@ -925,7 +926,7 @@ def test_navidrome_says_what_sounds_alike(monkeypatch):
 
 
 def test_songs_that_sound_alike_play_on_when_every_service_is_down(listening, capsys, monkeypatch):
-    monkeypatch.setattr(radio.tools, "gather", lambda *a: 1 / 0)
+    monkeypatch.setattr(radio.tools, "gather", lambda *a, **k: 1 / 0)
     listening.run("--new", "local")
     out = capsys.readouterr().out
     assert "Far Away - Similar" in out and "didn't answer" in out
@@ -1004,7 +1005,7 @@ def test_a_songs_copies_have_one_say():
 def test_a_helper_nobody_knows_gives_way_to_the_next(listening, capsys, monkeypatch):
     real = tools.gather
 
-    def gather_(cfg, user, name, start, depth):
+    def gather_(cfg, user, name, start, depth, **_):
         if start.title == "Loud One":
             raise NotFound("no")
         return real(cfg, user, name, Entry(1, "Example Band", "Night Drive"), depth)
@@ -1069,7 +1070,7 @@ def test_a_radio_with_a_style(listening, capsys, monkeypatch, tmp_path):
     listening.lib.songs = lambda ids: [{**alike((f"By {i}", f"Song {i}"))[0], "server_song_id": i} for i in ids]
     real, usual = tools.gather, Entry(1, "Example Band", "Night Drive")
     monkeypatch.setattr(
-        radio.tools, "gather", lambda cfg, user, name, start, depth: real(cfg, user, name, usual, depth)
+        radio.tools, "gather", lambda cfg, user, name, start, depth, **_: real(cfg, user, name, usual, depth)
     )
     listening.run("--style", " disco ")
     out = capsys.readouterr().out
@@ -1084,3 +1085,43 @@ def test_an_artists_own_video_loses_the_quotes():
     t = {"title": 'EXAMPLE BAND "NIGHT DRIVE"', "artists": [{"name": "Example Band"}]}
     assert gather.uploaded(t, set())["title"] == "NIGHT DRIVE"
     assert gather.uploaded({**t, "title": 'Another "Night Drive"'}, set())["title"] == 'Another "Night Drive"'
+
+
+# -- speed -----------------------------------------------------------------------------------------
+
+
+def test_listenbrainz_is_asked_for_songs_only_if_it_has_to(ctx, capsys):
+    def tops():
+        n = sum("top-recordings" in u for u, _, _ in ctx.web.asked)
+        ctx.web.asked.clear()
+        return n
+
+    ctx.run()
+    assert tops() == 0 and "ListenBrainz" in capsys.readouterr().out
+    ctx.run("--set", "listenbrainz_songs=1")  # what's kept has no songs, so it's asked again
+    assert tops() == 25
+    ctx.run("--set", "weight_deezer=0", "--fresh")  # nobody else knows the artists' best known songs
+    assert tops() == 25
+
+
+def test_songs_are_looked_up_side_by_side(listening, capsys, monkeypatch):
+    together, usual = threading.Barrier(2, timeout=5), Entry(1, "Example Band", "Night Drive")
+    real = tools.gather
+
+    def gather_(cfg, user, name, start, depth, **kw):
+        if name == "deezer" and start.title != "Night Drive":
+            together.wait()  # passes only if both helpers are being looked up
+        return real(cfg, user, name, usual, depth, **kw)
+
+    monkeypatch.setattr(radio.tools, "gather", gather_)
+    listening.run()
+    out = capsys.readouterr().out
+    assert "sound alike: Artist 04 - Loud One, Far Away - Similar\n" in out and "didn't answer" not in out
+    assert "\ntook 0 s" in out and "slowest answer of each service" in out
+    listening.run("--json")
+    (run,) = json.loads(capsys.readouterr().out)
+    assert set(run["took"]) == {"starting songs", "sound", "services", "library", "slowest"}
+
+
+def test_a_numbered_take_is_another_version():
+    assert radio.version_of("Night Drive (Take 4)") == {"take"} and not radio.version_of("Night Drive (Take Me)")

@@ -10,7 +10,6 @@ owned: that's a quota, applied when the songs are drawn."""
 
 import contextlib
 import dataclasses
-import itertools
 import math
 import random
 import re
@@ -60,9 +59,11 @@ class Settings:
     weight_deezer: int = 100
     weight_youtube: int = 100
     weight_listenbrainz: int = 100
+    listenbrainz_songs: int = 0  # 1: ask it for each artist's songs too, which takes long and adds little
 
 
-LIMITS = {"length": (1, 500), "per_artist": (1, 500), "per_start_artist": (1, 500), "sound_starts": (0, 4)}
+LIMITS = {"length": (1, 500), "per_artist": (1, 500), "per_start_artist": (1, 500), "sound_starts": (0, 4),
+          "listenbrainz_songs": (0, 1)}  # fmt: skip
 HELP = {"new": "local (0), mixed (50), new (100), ignore, or 0-100"}
 
 
@@ -122,7 +123,8 @@ def version_of(title):
     """The words that make a title another version: what's in brackets or after a dash."""
     title = EXTRA.sub("", title or "")  # an album version is the plain one
     aside = re.findall(r"[(\[]([^)\]]*)[)\]]", title) + re.findall(r"\s-\s(.*)$", title)
-    return {w for text in aside for w in re.findall(r"\w+", text.casefold())} & VERSIONS
+    words = {w for text in aside for w in re.findall(r"\w+", text.casefold())} & VERSIONS
+    return words | ({"take"} if any(re.search(r"\btake \d", text, re.I) for text in aside) else set())
 
 
 SEASONAL = re.compile(
@@ -570,6 +572,21 @@ def add_heard(artists, songs, heard, starts, *, add):
             song.heard[i] = max(closeness(place), song.heard.get(i, 0))
 
 
+class Clock:
+    """How long each part took: {part: seconds}."""
+
+    def __init__(self):
+        self.laps, self.last = {}, time.monotonic()
+
+    def lap(self, part):
+        now = time.monotonic()
+        self.laps[part], self.last = round(now - self.last, 1), now
+
+
+def slowest(took):
+    return {name: round(max(s for n, s in took if n == name), 1) for name in sorted({n for n, _ in took})}
+
+
 @dataclass
 class Prepared:
     """Everything a radio needs, before any knob but the distance's reach is used."""
@@ -584,6 +601,8 @@ class Prepared:
     helpers: list = field(default_factory=list)  # of Entry: owned songs that sound like the starting ones
     helping: float = HELPER  # what each of those counts, next to a starting song
     listened: list = field(default_factory=list)  # which starting songs were compared by sound
+    took: dict = field(default_factory=dict)  # seconds for each part of this
+    services_took: dict = field(default_factory=dict)  # and each service's slowest answer (empty: all kept)
 
     @property
     def homes(self):
@@ -604,10 +623,11 @@ class Radio:
     def __init__(self, cfg, state, trawlerr, server, *, user, now=time.time):
         self.cfg, self.state, self.trawlerr, self.server = cfg, state, trawlerr, server
         self.user, self.now = user, now
+        self.took = []  # (service, seconds) for each time one was asked
 
-    def gather(self, start, services, depth, *, fresh=False):
+    def gather(self, start, services, depth, *, fresh=False, slow=()):
         """({service: answer}, [notes]). Asks the services side by side, or uses what they
-        said in the last few hours."""
+        said in the last few hours. slow: the services to leave their slow part out of."""
         seed = f"{__version__}|{artist_key(start.artist)}|{title_key(start.title)}"  # an update asks anew
         since = self.now() - CACHE_S
         kept = {d: {} if fresh else self.state.gathered(seed, d, since) for d in {1, depth}}
@@ -615,13 +635,18 @@ class Radio:
 
         def one(name):
             far = depth if tools.GATHERERS[name].deeper else 1
-            if name in kept[far]:
-                return kept[far][name]
-            got = tools.gather(self.cfg, self.user, name, start, far)
+            as_kept = f"{name}, artists only" if name in slow else name
+            if as_kept in kept[far]:
+                return kept[far][as_kept]
+            began = time.monotonic()
+            try:
+                got = tools.gather(self.cfg, self.user, name, start, far, songs=name not in slow)
+            finally:
+                self.took.append((name, time.monotonic() - began))
             # an answer with holes in it is asked for again soon, but not every time: that
             # would keep a service busy that's busy already
             kept_for = HOLES_S if got["notes"] else CACHE_S
-            self.state.keep_gathered(seed, name, far, got, self.now() - CACHE_S + kept_for)
+            self.state.keep_gathered(seed, as_kept, far, got, self.now() - CACHE_S + kept_for)
             return got
 
         with ThreadPoolExecutor(max(1, len(services))) as workers:
@@ -648,6 +673,7 @@ class Radio:
         """texts: the starting songs, "Artist - Title"; the first gives the radio its name.
         style: a word or a few that say which side of them is meant, such as "disco"."""
         listener, style = sound.connect(self.cfg), " ".join(style.split())
+        clock, self.took = Clock(), []
         if style and not (listener and settings.weight_sound and settings.sound_starts):
             raise ValueError("a style needs AudioMuse-AI ([audiomuse]), and weight_sound and sound_starts above 0")
         services = [s for s in tools.GATHERERS if getattr(settings, f"weight_{s}")]
@@ -661,34 +687,50 @@ class Radio:
                 found.append((start, start_id, notes))
         if len(found) > MOST_STARTS:
             raise ValueError(f"{len(found)} starting songs are too many: {MOST_STARTS} at most")
+        clock.lap("starting songs")
         pools, notes, used, heard, also, unknown = [], [], set(), {}, [], 0
         starts = [f[0] for f in found]
         if settings.weight_sound:
             how = {"mix": settings.sound_mix, "style": style, "style_share": settings.weight_style}
             heard, notes = hear(self.server, starts, [f[1] for f in found], listener, **how)
+        clock.lap("sound")
+        depth = 2 if settings.distance >= FAR else 1
+        # Deezer says which songs are an artist's best known ones, and much sooner
+        slow = {"listenbrainz"} if not settings.listenbrainz_songs and "deezer" in services else set()
+
+        def ask_about(entries):
+            """What the services say about each of these, all looked up at once."""
+            with ThreadPoolExecutor(max(1, len(entries))) as workers:
+                jobs = [workers.submit(self.gather, e, services, depth, fresh=fresh, slow=slow) for e in entries]
+                return [job.result() for job in jobs]
+
         # some of them no service knows: then the next one is tried
         could, tried = helpers(heard, starts, 2 * MORE_HELPERS if settings.sound_starts else 0), []
         wanted = max(settings.sound_starts, MORE_HELPERS if style else 0)
-        for start, _, said in itertools.chain(found, ((e, None, []) for e in could)):
-            helping = len(pools) >= len(found)
-            if helping and len(also) >= wanted:
-                break
-            answers, more = self.gather(start, services, 2 if settings.distance >= FAR else 1, fresh=fresh)
-            which = f"{start.title}: " if len(found) + len(could) > 1 else ""
+        several = len(found) + len(could) > 1
+        for (start, _, said), (answers, more) in zip(found, ask_about(starts), strict=True):
+            which = f"{start.title}: " if several else ""
             if not any(a["artists"] or a["songs"] for a in answers.values()):
-                if helping:
-                    tried.append(start.title)
-                    continue
                 notes.append(f"{which}no service has anything for this song")
                 unknown += 1
-                if unknown == len(found):  # the helpers are all there is: a few more can agree on something
-                    wanted = max(wanted, MORE_HELPERS)
             notes += [which + n for n in said + more]
             used |= set(answers)
-            also += [start] if helping else []
             pools.append((start, *pool(start, answers)))
+        if unknown == len(found):  # the helpers are all there is: a few more can agree on something
+            wanted = max(wanted, MORE_HELPERS)
+        while len(also) < wanted and could:
+            batch, could = could[: wanted - len(also)], could[wanted - len(also) :]
+            for e, (answers, more) in zip(batch, ask_about(batch), strict=True):
+                if not any(a["artists"] or a["songs"] for a in answers.values()):
+                    tried.append(e.title)
+                    continue
+                notes += [f"{e.title}: {n}" for n in more]
+                used |= set(answers)
+                also.append(e)
+                pools.append((e, *pool(e, answers)))
         if tried:
             notes.append(f"no service knows {', '.join(tried)}, so it didn't help")
+        clock.lap("services")
         owned_too = settings.new is not None
         if not any(songs or len(artists) > 1 for _, artists, songs in pools) and not (heard and owned_too):
             raise ValueError("no service has anything to go on: " + "; ".join(notes))
@@ -703,10 +745,24 @@ class Radio:
         lately = self.state.memory.offered_since(self.user.name, self.now() - RECENT_S)
         for s in songs.values():
             s.recent = any((who, title_key(s.title)) in lately for who in credited(s.artist) | {s.by})
+        clock.lap("library")
         each = [some for _, some, _ in pools]
         ids = [f[1] for f in found]
         counts = 1.0 if style and heard else HELPER
-        return Prepared(starts, ids, artists, songs, sorted(used), notes, each, also, counts, sorted(heard))
+        return Prepared(
+            starts,
+            ids,
+            artists,
+            songs,
+            sorted(used),
+            notes,
+            each,
+            also,
+            counts,
+            sorted(heard),
+            clock.laps,
+            slowest(self.took),
+        )
 
 
 def play(p, settings, seed):

@@ -97,10 +97,12 @@ GATHERERS = {
 }
 
 
-def gather(cfg, user, name, start, depth):
-    """What one service says goes with a starting song (an Entry), checked."""
+def gather(cfg, user, name, start, depth, *, songs=True):
+    """What one service says goes with a starting song (an Entry), checked. songs: whether
+    it should say which songs too, where that takes long."""
     tool = GATHERERS[name]
     asked = {"interface": INTERFACE, "artist": start.artist, "title": start.title, "mbid": start.mbid, "depth": depth}
+    asked["songs"] = songs
     return checked_gathering(tool, tool.make(asked | {n: GRANTS[n](cfg, user) for n in tool.needs}))
 
 
