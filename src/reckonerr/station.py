@@ -147,6 +147,8 @@ def _ask_for_rest(cfg, state, trawlerr, delivery, p):
         log.warning("asking trawlerr for the songs of %s failed: %s", p["name"], e)
         why = f"trawlerr couldn't be asked ({type(e).__name__})"
         failed = {r["n"]: why for r in rows if r["n"] in found and not availability.ready(r)}
+    if not state.playlist_for(p["user"], p["source_key"]):  # deleted meanwhile: it mustn't come back
+        return
     mapping = {n: v for n, v in before.items() if int(n) not in found} | mapping
     result = importer.publish(
         p, delivery, trawlerr, mapping, state=state, held=held, over_limit=over, failed=failed, make=True

@@ -427,13 +427,23 @@ class Memory:
             (user, user, key, key, count),
         )
 
-    def runs_before(self, user=None, before=None):
-        """All of them, newest first (before: a run's number)."""
+    def sources(self, users):
+        """Whose playlist from what, for every run there was: [(user, source key)]."""
+        found = self.state.all(
+            "SELECT DISTINCT user, source_key FROM runs WHERE user IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(users)),),
+        )
+        return [(r["user"], r["source_key"]) for r in found]
+
+    def runs_before(self, users, before=None, *, key=None, count=-1):
+        """These people's runs, newest first (before: a run's number; count: -1 for all)."""
         return self.state.all(
             "SELECT r.*, count(s.song_id) AS songs, coalesce(sum(s.status = 'offered'), 0) AS offered "
             "FROM runs r LEFT JOIN run_songs s ON s.run_id = r.id "
-            "WHERE (? IS NULL OR r.user = ?) AND (? IS NULL OR r.id < ?) GROUP BY r.id ORDER BY r.id DESC",
-            (user, user, before, before),
+            "WHERE r.id IN (SELECT id FROM runs WHERE user IN (SELECT value FROM json_each(?)) "
+            "AND (? IS NULL OR source_key = ?) AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?) "
+            "GROUP BY r.id ORDER BY r.id DESC",
+            (json.dumps(sorted(users)), key, key, before, before, count),
         )
 
     def run(self, run_id):

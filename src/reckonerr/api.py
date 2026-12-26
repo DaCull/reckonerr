@@ -5,6 +5,8 @@ to the web page. It's for our own programs so far, and may still change.
 A key sees and starts things only for the people it's for; anything else looks as if it
 didn't exist. With ?user= the service names one of them."""
 
+import collections
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -27,6 +29,7 @@ from .util import HttpError
 log = logging.getLogger("reckonerr")
 MAX_BODY = 50_000
 MAX_TEXT = 200
+MOST_STREAMS = 6  # songs one listener plays at once: a player asks for one in pieces
 MAX_RUNS = 100
 START_EVERY_S = 60  # one subscription is started by request at most this often
 
@@ -60,9 +63,24 @@ class Api:
     def __init__(self, cfg, state, trawlerr, server_for, now=time.time):
         self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
         self.lock, self.started = threading.Lock(), {}
+        self.asking = threading.Lock()
+        self.streams = collections.Counter()  # songs being passed on, per listener
         self.previews = previews.Previews(cfg, state, trawlerr, server_for, now)
         self.follower = Follower(cfg, state, trawlerr, server_for, now)
         self.signin = SignIn(cfg, state, server_for, lambda name, pw: servers.sign_in(cfg, name, pw), now)
+
+    @contextlib.contextmanager
+    def playing(self, name):
+        """One more song being passed on to someone, if they don't have too many already."""
+        with self.lock:
+            if self.streams[name] >= MOST_STREAMS:
+                raise Refused(429, "too many songs are playing at once")
+            self.streams[name] += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.streams[name] -= 1
 
     # -- playlists ---------------------------------------------------------------
     def _playlists(self, who):
@@ -142,10 +160,12 @@ class Api:
         }
 
     def runs(self, who, playlist=None, before=None, count=20):
-        found = [r for r in self.state.memory.runs_before(before=before) if r["user"] in who]
+        key = None
         if playlist:
-            found = [r for r in found if public_id(r["user"], r["source_key"]) == playlist]
-        return {"runs": [{**self._run(r), "songs": r["songs"], "offered": r["offered"]} for r in found[:count]]}
+            names = self.state.memory.sources(who)
+            who, key = next((({u}, k) for u, k in names if public_id(u, k) == playlist), (set(), None))
+        found = self.state.memory.runs_before(who, before, key=key, count=count)
+        return {"runs": [{**self._run(r), "songs": r["songs"], "offered": r["offered"]} for r in found]}
 
     def run(self, who, run_id):
         r = self.state.memory.run(run_id)
@@ -327,10 +347,10 @@ class Api:
         threading.Thread(target=self._ask, args=rest, name=f"radio {p['id']}", daemon=True).start()
         return {"playlist": public_id(user.name, key), "songs": len(p["rows"]), "there": len(there)}
 
-    @staticmethod
-    def _ask(*rest):
+    def _ask(self, *rest):
         try:
-            station.ask_for_rest(*rest)
+            with self.asking:  # one playlist's songs after another's: each is a lookup or more
+                station.ask_for_rest(*rest)
         except Exception as e:  # noqa: BLE001 - the follower tries it again
             log.warning("asking for the songs of %s failed: %s", rest[-1]["name"], e)
 
@@ -474,6 +494,8 @@ def answer(api, rec, method, path, query, *, body=None):
         if path == "/api/v1/radio/preview":
             try:
                 return 200, api.preview(who, body)
+            except previews.Busy:
+                raise Refused(429, "it's still busy with your other radios: try again in a moment") from None
             except ValueError as e:  # a setting that can't be, or nothing to go on
                 raise Refused(400, str(e)) from None
         if path == "/api/v1/radio/save":
@@ -594,6 +616,10 @@ def make_handler(api, keys):
             user = api._one(who)
             part = self.headers.get("Range")
             part = part if part and re.fullmatch(r"bytes=[0-9]*-[0-9]*", part) else None
+            with api.playing(user.name):
+                self._pass_on(user, song_id, part)
+
+        def _pass_on(self, user, song_id, part):
             try:
                 found = api.server_for(user).stream(song_id, part)
             except HttpError as e:

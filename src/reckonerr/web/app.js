@@ -375,6 +375,7 @@ async function pageRadio() {
       if (e.name === "AbortError" || mine !== asking) return;
       asking = null;
       if (e.status === 401) return complain(e);
+      if (e.status === 429) { later = setTimeout(look, 1500); return; } // still at what was asked before
       R.list = null;
       R.failed = e.message;
     } finally { clearTimeout(slow); }

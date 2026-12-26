@@ -63,6 +63,9 @@ class Follower:
             return False
         if self.state.newer_plan(p):  # that one takes over, or is just being made
             return False
+        playlist = self.state.playlist_for(p["user"], p["source_key"])
+        if not playlist:  # deleted: it mustn't come back
+            return False
         result = p["result"]
         if result.get("asked") is False:  # a restart came between making the playlist and asking
             station.ask_for_rest(self.cfg, self.state, self.trawlerr, self._delivery(p), p)
@@ -87,7 +90,10 @@ class Follower:
         if first and not self._moved(result, now):
             return True
         self.changed[plan_id] = self.now()
-        after = importer.refresh(p, self.trawlerr, self._delivery(p), self.state)
+        delivery = self._delivery(p)
+        if not delivery.server.exists(playlist["playlist_id"]):  # deleted in the music app
+            return False
+        after = importer.refresh(p, self.trawlerr, delivery, self.state)
         station.settle(self.state, plan_id, after)
         if result.get("over_limit") != after.get("over_limit") or not is_open(self.state.plan(plan_id)):
             log.info("%s for %s: %d songs in the playlist", p["name"], p["user"], after["tracks_in_playlist"])

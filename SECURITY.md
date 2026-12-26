@@ -16,7 +16,8 @@ releases (0.x): there are no backported fixes.
 
 - People sign in to the web page with their Navidrome name and password. The password is
   passed to Navidrome once, never stored or logged, and guessing is stopped after five
-  tries. Only people in reckonerr's config get in, and each sees only their own things. A
+  tries in five minutes, per address and per name. That count is kept in memory, so a
+  restart clears it: Navidrome's own limit on sign-ins is the one that lasts. Only people in reckonerr's config get in, and each sees only their own things. A
   session is a random token in an HttpOnly, SameSite=Strict cookie, for 30 days; only its
   fingerprint is stored. Changes need a header that other sites' pages can't send.
 - An API key (`reckonerr keys`) is for one service, and only reaches the things of the people it's for (or

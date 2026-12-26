@@ -5,6 +5,7 @@ gathered for a few radios is kept in memory for a while, and turning a knob, lea
 out or rolling again only chooses anew."""
 
 import collections
+import contextlib
 import dataclasses
 import json
 import random
@@ -17,6 +18,7 @@ from .gather import artist_key, credited, title_key
 
 KEEP_S, KEEP = 3600, 12  # gathered radios, and previews that can still be saved
 KEEP_LISTS = 200
+AT_ONCE, WAITING = 2, 3  # radios gathered side by side, for everyone; and one listener's, waiting included
 # the knobs that change what's asked or how it's put together, and not only what's chosen
 GATHERING = ("weight_sound", "sound_mix", "weight_style", "sound_starts", "listenbrainz_songs",
              "weight_deezer", "weight_youtube", "weight_listenbrainz")  # fmt: skip
@@ -26,10 +28,15 @@ class Gone(Exception):
     """That preview isn't kept any more."""
 
 
+class Busy(Exception):
+    """This listener has enough radios being gathered already."""
+
+
 class Previews:
     def __init__(self, cfg, state, trawlerr, server_for, now=time.time):
         self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
         self.lock = threading.Lock()
+        self.gathering, self.waiting = threading.BoundedSemaphore(AT_ONCE), collections.Counter()
         self.gathered = collections.OrderedDict()  # what was asked -> [a lock of its own, Prepared or None, when]
         self.lists = collections.OrderedDict()  # preview ID -> (user name, Source, there, recipe, when)
 
@@ -58,12 +65,27 @@ class Previews:
             if entry[1] is None:
                 maker = radio.Radio(self.cfg, self.state, self.trawlerr, self.server_for(user), user=user, now=self.now)
                 try:
-                    entry[1] = maker.prepare(starts, settings, style=style)
+                    with self._a_turn(user.name):
+                        entry[1] = maker.prepare(starts, settings, style=style)
                 except Exception:
                     with self.lock:
                         self.gathered.pop(key, None)
                     raise
         return entry
+
+    @contextlib.contextmanager
+    def _a_turn(self, name):
+        """The services are asked for a few radios at a time, whoever wants them."""
+        with self.lock:
+            if self.waiting[name] >= WAITING:
+                raise Busy
+            self.waiting[name] += 1
+        try:
+            with self.gathering:
+                yield
+        finally:
+            with self.lock:
+                self.waiting[name] -= 1
 
     def make(self, user, starts, *, style="", given=None, seed=None, left_out=(), playlist=None):
         """What the radio would play. left_out: the IDs of songs that aren't wanted;

@@ -53,17 +53,25 @@ class SignIn:
     def login(self, name, password, address):
         """A new session's token and the user, or None if it isn't right (or not for them)."""
         name, who = name.strip(), (("address", address), ("name", name.strip().casefold()))
-        with self.lock:  # one guess at a time, so none slips past the limit
+        with self.lock:
             if any(self._recent(w) >= FAILURES for w in who):
                 raise TooMany
+            if len(self.failed) > 1000:
+                self.failed = {w: t for w, t in self.failed.items() if t and self.now() - t[-1] < WINDOW_S}
+            for w in who:  # it counts as wrong until it's right, so guesses side by side don't slip past the limit
+                self.failed.setdefault(w, []).append(self.now())
+        try:
             account = self.check(name, password) if name and password else None
             user = self.person(account) if account else None
-            if not user:
-                if len(self.failed) > 1000:
-                    self.failed = {w: t for w, t in self.failed.items() if t and self.now() - t[-1] < WINDOW_S}
+        except Exception:  # the music server couldn't say: not a wrong guess
+            with self.lock:
                 for w in who:
-                    self.failed.setdefault(w, []).append(self.now())
-                return None
+                    if self.failed.get(w):
+                        self.failed[w].pop()
+            raise
+        if not user:
+            return None
+        with self.lock:
             for w in who:
                 self.failed.pop(w, None)
         token = secrets.token_urlsafe(32)

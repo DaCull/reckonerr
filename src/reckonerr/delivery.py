@@ -114,7 +114,7 @@ class ServerPlaylist(Delivery):
         """The listener's own songs to leave in, as (server song ID, song number)."""
         added = self.state.memory.added(self.user.name, key)
         known = self.state.playlist_for(self.user.name, key)
-        if not added or not self._keeps(key) or not self.server.exists(known["playlist_id"]):
+        if not known or not added or not self._keeps(key) or not self.server.exists(known["playlist_id"]):
             return []
         there, asked = self.server.playlist_songs(known["playlist_id"]), {song for _, song in songs}
         return [

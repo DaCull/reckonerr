@@ -563,12 +563,12 @@ def cmd_radio(ctx, args):
             old = {(s.by, s.title) for s in before}
             print(f"  {label}: {sum((s.by, s.title) in old for s in songs)} of {len(songs)} songs")
     if saving:
-        return _save_radio(ctx, args, p, songs, name=name, seed=seed, delivery=delivery)
+        return _save_radio(ctx, args, p, songs, name=name, seed=seed, delivery=delivery, settings=settings)
     print(f"\nthis is a preview. The same again: --seed {seed}; as a playlist: --seed {seed} --save")
     return None
 
 
-def _save_radio(ctx, args, p, songs, *, name, seed, delivery):
+def _save_radio(ctx, args, p, songs, *, name, seed, delivery, settings):
     user = ctx.cfg.user(args.user)
     if not songs:
         raise ValueError("it found no songs to go with it, so there's no playlist")
@@ -581,6 +581,11 @@ def _save_radio(ctx, args, p, songs, *, name, seed, delivery):
         ctx.cfg, ctx.state, ctx.trawlerr, delivery, src, there=there, user=user,
         checking=_progress_plan, progress=_progress_fetch(), limited=not args.no_limit,
     )  # fmt: skip
+    own = {f.name: getattr(ctx.cfg.radio, f.name) for f in dataclasses.fields(settings)}
+    given = {k: v for k, v in dataclasses.asdict(settings).items() if v != own[k]}
+    recipe = {"starts": [[s.artist, s.title] for s in p.starts], "style": " ".join(args.style.split()),
+              "settings": given, "seed": seed}  # fmt: skip
+    ctx.state.keep_recipe(user.name, src.key, recipe)  # the web page can change it then
     print(importer.result_report(plan, result))
     if result["over_limit"]:
         print(f"to get the rest once there's room: reckonerr import apply {plan['id']} --again --when-sure")

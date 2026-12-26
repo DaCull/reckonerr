@@ -1,5 +1,6 @@
 """The web page's side: signing in, radios made without waiting, reviews, listening."""
 
+import contextlib
 import http.client
 import io
 import json
@@ -11,7 +12,7 @@ import pytest
 from test_limits import Nav
 from test_radio import START, Library, ctx, web, youtube  # noqa: F401 - fixtures
 
-from reckonerr import api, config, gather, signin, station
+from reckonerr import api, config, gather, previews, radio, signin, station
 from reckonerr.state import State
 from reckonerr.util import HttpError
 
@@ -273,7 +274,8 @@ def test_a_restart_in_between(site, monkeypatch):
     _, pid = saved(site)
     monkeypatch.undo()
     assert not site.trawlerr.jobs and site.ask(f"/playlists/{pid}")[1]["coming"] > 3
-    site.api.follower.seen.clear()
+    # another process, with nothing but what's on disk
+    site.api = api.Api(site.cfg, State(site.state.path), site.trawlerr, site.api.server_for, now=lambda: site.t)
     site.tick()
     assert len(site.trawlerr.jobs) == 1
     site.api.follower.seen.clear()
@@ -436,3 +438,74 @@ def test_a_key_without_manage_deletes_nothing(site):
     use, manage = keys.create("app", ["me"]), keys.create("boss", ["me"], manage=True)
     ask = lambda key: site.raw(f"/api/v1/playlists/{pid}/delete", {}, headers={"X-Api-Key": key})[0]  # noqa: E731
     assert ask(use) == 403 and ask(manage) == 200
+
+
+@pytest.mark.parametrize("where", ["here", "in the music app"])
+def test_a_deleted_playlist_stays_deleted(site, where):
+    _, pid = saved(site)
+    if where == "here":
+        assert site.ask(f"/playlists/{pid}/delete", {})[0] == 200
+    else:
+        site.homes["me"].lists.clear()
+    site.trawlerr.set("fetched", 0, 1)
+    site.tick()
+    site.tick()
+    assert not site.homes["me"].lists and not (where == "here" and site.ask("/playlists")[1]["playlists"])
+
+
+def test_deleted_while_its_songs_are_asked_for(site, monkeypatch):
+    real = site.trawlerr.request
+
+    def request(*args, **kw):
+        (p,) = site.api.playlists({"me"})["playlists"]
+        site.api.delete({"me"}, p["id"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(site.trawlerr, "request", request)
+    saved(site)
+    site.tick()
+    assert not site.homes["me"].lists
+
+
+def test_only_so_much_at_once(site, monkeypatch):
+    makes, go = site.api.previews, threading.Event()
+    monkeypatch.setattr(radio.Radio, "prepare", lambda self, starts, *a, **k: go.wait(10) and 1 / 0)
+    me, out = site.cfg.users[0], []
+
+    def one(n):
+        try:
+            makes.make(me, [["Example Band", f"Song {n}"]])
+        except (previews.Busy, ZeroDivisionError) as e:
+            out.append(type(e).__name__)
+
+    asked = [threading.Thread(target=one, args=(n,)) for n in range(previews.WAITING + 2)]
+    for t in asked:
+        t.start()
+    while out.count("Busy") < 2:
+        pass
+    go.set()
+    for t in asked:
+        t.join(10)
+    assert out.count("ZeroDivisionError") == previews.WAITING and not +makes.waiting
+    with contextlib.ExitStack() as playing:
+        for _ in range(api.MOST_STREAMS):
+            playing.enter_context(site.api.playing("other"))
+        assert site.raw("/api/v1/listen/nd-Song", who="other")[0] == 429
+    assert site.raw("/api/v1/listen/nd-Song", who="other")[0] == 200
+
+
+def test_navidrome_away_isnt_a_wrong_password(site):
+    check, site.api.signin.check = site.api.signin.check, lambda *a: (_ for _ in ()).throw(OSError("away"))
+    for _ in range(signin.FAILURES + 1):
+        assert site.login("me", "secret") == 502
+    site.api.signin.check = check
+    assert site.login("me", "secret") == 200
+
+
+def test_runs_of_one_playlist(site):
+    _, pid = saved(site)
+    saved(site, name="Monday")
+    assert [r["name"] for r in site.ask("/runs")[1]["runs"]] == ["Monday", "Sunday"]
+    assert [r["name"] for r in site.ask("/runs?count=1")[1]["runs"]] == ["Monday"]
+    assert [r["name"] for r in site.ask(f"/runs?playlist={pid}")[1]["runs"]] == ["Sunday"]
+    assert site.ask("/runs?playlist=000000000000")[1]["runs"] == [] == site.ask("/runs", who="other")[1]["runs"]
