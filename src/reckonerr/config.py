@@ -210,6 +210,11 @@ class Config:
         )
         return _limit(run), self.downloads_per_day(user)
 
+    def downloads_for_user(self, user):
+        """(per run, per day) for a run that no subscription made: the user's, then [limits]."""
+        run = self.limits.downloads_per_run if user.downloads_per_run is None else user.downloads_per_run
+        return _limit(run), self.downloads_per_day(user)
+
     def keep_added(self, user, source):
         """Whether songs added to a source's playlist stay: its subscription's setting if
         it has one, else the default for how it's made."""

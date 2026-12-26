@@ -51,7 +51,7 @@ class Settings:
     weight_echoes: int = 100  # a song that keeps coming back in what's played after those
     weight_sound: int = 100  # owned songs that sound like the starting one
     sound_mix: int = 60  # with [audiomuse]: 0: its MusiCNN model alone decides, 100: its DCLAP model
-    weight_style: int = 75  # with a style: 0: only the sound of the starting song counts, 100: only the style
+    weight_style: int = 60  # with a style: 0: only the sound of the starting song counts, 100: only the style
     sound_starts: int = 0  # how many of those are starting songs too, for less. If no service knows the
     # starting song, or there's a style, there are always some
     artist_only: int = 35  # how much a song counts that nothing but its artist speaks for

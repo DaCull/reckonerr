@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from . import __version__, api, config, fetching, importer, radio, servers, sound, subscriptions, tools
+from . import __version__, api, config, fetching, importer, radio, servers, sound, station, subscriptions, tools
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
@@ -480,8 +480,14 @@ def _radio_line(n, s, p, explain):
 
 
 def cmd_radio(ctx, args):
-    """What the radio would play from a starting song. Nothing is downloaded or changed."""
+    """What the radio would play from a starting song. Nothing is downloaded or changed,
+    unless it's saved as a playlist."""
     user = ctx.cfg.user(args.user)
+    saving = args.save is not None
+    if saving and (args.compare or args.gathered or args.json):
+        raise ValueError("--save goes with one radio: leave out --compare, --gathered and --json")
+    if not saving and (args.no_limit or args.keep_added is not None):
+        raise ValueError("--no-limit and --keep-added go with --save")
     settings = _radio_settings(ctx, args)
     tries = [("", settings)]
     if args.compare:
@@ -501,6 +507,13 @@ def cmd_radio(ctx, args):
             if note not in said:
                 said.add(note)
                 print(f"note: {note}", file=sys.stderr if args.json or args.gathered else sys.stdout)
+        name = (args.save or "").strip() or station.name_for(p, " ".join(args.style.split()))
+        if saving:
+            delivery = ServerPlaylist(
+                ctx.server(user), ctx.state, user, keep_added=ctx.cfg.keep_added(user, None), choice=args.keep_added
+            )
+            delivery.look(station.key_for(name))  # what was taken out until now
+            station.without_removed(p, ctx.state, user, station.key_for(name))
         songs, notes = radio.play(p, one, seed)
         runs.append((label, one, p, songs, notes))
     if args.gathered:
@@ -545,8 +558,28 @@ def cmd_radio(ctx, args):
         for (_, _, _, before, _), (label, _, _, songs, _) in itertools.pairwise(runs):
             old = {(s.by, s.title) for s in before}
             print(f"  {label}: {sum((s.by, s.title) in old for s in songs)} of {len(songs)} songs")
-    print(f"\nthis is a preview. The same again: --seed {seed}")
+    if saving:
+        return _save_radio(ctx, args, p, songs, name=name, seed=seed, delivery=delivery)
+    print(f"\nthis is a preview. The same again: --seed {seed}; as a playlist: --seed {seed} --save")
     return None
+
+
+def _save_radio(ctx, args, p, songs, *, name, seed, delivery):
+    user = ctx.cfg.user(args.user)
+    if not songs:
+        raise ValueError("it found no songs to go with it, so there's no playlist")
+    style = f" ({args.style.strip()})" if args.style.strip() else ""
+    ref = f"the radio of {_songs(p.starts)}{style}, seed {seed}"
+    src, there = station.source(p, songs, name, ref)
+    missing = len(src.entries) - len(there)
+    print(f'\nmaking "{name}": {len(there)} songs are there, {missing} to get', file=sys.stderr)
+    plan, result = station.save(
+        ctx.cfg, ctx.state, ctx.trawlerr, delivery, src, there=there, user=user,
+        checking=_progress_plan, progress=_progress_fetch(), limited=not args.no_limit,
+    )  # fmt: skip
+    print(importer.result_report(plan, result))
+    if result["over_limit"]:
+        print(f"to get the rest once there's room: reckonerr import apply {plan['id']} --again --when-sure")
 
 
 def _songs(entries):
@@ -677,7 +710,7 @@ def main(argv=None):
     p = sub.add_parser("restore", help="let a removed song come back")
     p.add_argument("number", type=int, help="its number in `reckonerr removed`")
     p.set_defaults(fn=cmd_restore)
-    p = sub.add_parser("radio", help="preview a playlist from a starting song or a few; downloads nothing")
+    p = sub.add_parser("radio", help="a playlist from a starting song or a few; only a preview, unless you --save it")
     p.add_argument("start", help='the starting song: "Artist - Title"')
     p.add_argument("--with", action="append", dest="also", metavar="SONG",
                    help="another starting song, up to four: what they have in common counts most")  # fmt: skip
@@ -692,6 +725,11 @@ def main(argv=None):
     p.add_argument("--artists", type=int, metavar="N", help="also show the N closest artists and their scores")
     p.add_argument("--explain", action="store_true", help="show each song's scores")
     p.add_argument("--seed", type=int, help="repeat a run's luck")
+    p.add_argument("--save", nargs="?", const="", metavar="NAME",
+                   help="make it a playlist and get the songs you don't have, within the download limit; "
+                   "the same name again replaces it")  # fmt: skip
+    p.add_argument("--no-limit", action="store_true", help="with --save: don't hold it to the download limit")
+    _keep_added_option(p)
     p.add_argument("--gathered", action="store_true", help="print all it can choose from instead, as JSON")
     p.add_argument("--fresh", action="store_true", help="ask the services again (else their answers last 6 hours)")
     p.add_argument("--json", action="store_true")

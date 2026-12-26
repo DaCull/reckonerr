@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.17, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.18, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -146,7 +146,7 @@ keeps what it had. Songs that turn out not to need a download, or can't be found
 count.
 
 Imports you start yourself (`import apply`, `import run`) aren't limited or counted.
-`reckonerr sync` is, unless you add `--no-limit`. `reckonerr limits` shows what's used.
+`reckonerr sync` and `reckonerr radio --save` are, unless you add `--no-limit`. `reckonerr limits` shows what's used.
 
 ## History, and songs you take out
 
@@ -191,10 +191,10 @@ more than half of a playlist gone at once (over five songs).
 "Played" means the play count went up while the song was in the playlist; it may have been
 played from somewhere else. Skips can't be seen this way.
 
-## Radio (preview)
+## Radio
 
-What a playlist grown from one starting song would be. For now it only shows its picks:
-nothing is downloaded, and no playlist is made.
+A playlist grown from one starting song. It shows its picks first: nothing is downloaded and
+no playlist is made until you add `--save`.
 
 ```sh
 reckonerr radio "Scott Joplin - Maple Leaf Rag"
@@ -202,7 +202,16 @@ reckonerr radio "Scott Joplin - Maple Leaf Rag" --new mixed --distance 30 --leng
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --compare distance=0,25,50,75,100
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --artists 20 --explain
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --with "Example Band - Night Drive"
+reckonerr radio "Scott Joplin - Maple Leaf Rag" --seed 123 --save            # the one you just saw
+reckonerr radio "Scott Joplin - Maple Leaf Rag" --save "Sunday Ragtime"      # with a name of its own
 ```
+
+**Saving** makes the playlist from the songs that are there and asks trawlerr for the others,
+as an import does: unsure ones wait for your review, and `reckonerr import refresh <plan>` adds
+what arrives later. It's held to the [download limit](#download-limit), unless you add
+`--no-limit`. Saving under the same name again replaces that playlist; songs you took out of
+it stay out, and others get their places. A radio saved once stays as it is: it doesn't renew
+itself yet.
 
 **When a song isn't typical of its artist**, one starting song isn't enough: the services
 mostly know which *artists* go together, so you get the artist's radio and not the song's.
@@ -211,7 +220,9 @@ that go with more than one of them then come first.
 
 **A word can steer it too**: `--style disco` looks for owned songs that sound both like the
 starting one and like the word, and starts from four of those as well, each for as much as
-the starting song. It needs `[audiomuse]` (below) and a starting song you own.
+the starting song. It needs `[audiomuse]` (below) and a starting song you own. It's only as
+good as AudioMuse-AI's idea of the word: "punk" works well, "disco" much less so. If a word
+doesn't do it, name a song that has what you mean instead, with `--with`.
 
 **If Navidrome can tell which songs sound alike**, the radio uses that too, for starting
 songs you own. It needs [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its
@@ -258,7 +269,7 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `weight_named` | 100 | a service would play this very song next |
 | `weight_echoes` | 100 | the song keeps coming back in what's played after those |
 | `weight_sound` | 100 | an owned song sounds like the starting one; 0: nobody is asked |
-| `weight_style` | 75 | with `--style`: 0: only the starting song's sound counts, 100: only the style |
+| `weight_style` | 60 | with `--style`: 0: only the starting song's sound counts, 100: only the style |
 | `sound_mix` | 60 | with `[audiomuse]`: 0: only its MusiCNN model decides (the broad kind of music), 100: only DCLAP (the finer style) |
 | `unrelated` | 25 | how much a song counts that no service links to a starting song they know, when only its sound speaks for it |
 | `sound_starts` | 0 | how many owned songs that sound alike are always starting songs too, for half as much (0 to 4). With a style, or if no service knows the starting song, there are four anyway |
