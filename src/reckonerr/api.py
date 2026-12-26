@@ -1,25 +1,32 @@
 """The HTTP API (v1): what reckonerr did and why, for a web page, a player or another
-program. Every route but /health needs a key in the X-Api-Key header. It's for our own
-programs so far, and may still change.
+program. Every route but /health needs a key in the X-Api-Key header, or someone signed in
+to the web page. It's for our own programs so far, and may still change.
 
 A key sees and starts things only for the people it's for; anything else looks as if it
 didn't exist. With ?user= the service names one of them."""
 
+import dataclasses
 import hashlib
 import json
 import logging
 import re
+import shutil
 import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, subscriptions
+from . import __version__, fetching, gather, previews, radio, servers, station, subscriptions, web
+from .delivery import ServerPlaylist
+from .follow import Follower
 from .keys import Keys
 from .limits import DAY_S
+from .signin import SignIn, TooMany
+from .util import HttpError
 
 log = logging.getLogger("reckonerr")
-MAX_BODY = 10_000
+MAX_BODY = 50_000
+MAX_TEXT = 200
 MAX_RUNS = 100
 START_EVERY_S = 60  # one subscription is started by request at most this often
 
@@ -53,6 +60,9 @@ class Api:
     def __init__(self, cfg, state, trawlerr, server_for, now=time.time):
         self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
         self.lock, self.started = threading.Lock(), {}
+        self.previews = previews.Previews(cfg, state, trawlerr, server_for, now)
+        self.follower = Follower(cfg, state, trawlerr, server_for, now)
+        self.signin = SignIn(cfg, state, server_for, lambda name, pw: servers.sign_in(cfg, name, pw), now)
 
     # -- playlists ---------------------------------------------------------------
     def _playlists(self, who):
@@ -61,7 +71,7 @@ class Api:
     def _playlist(self, p):
         user = self.cfg.user(p["user"])
         last = self.state.latest_applied(p["user"], p["source_key"]) or {}
-        own = p["keep_added"]
+        own, result = p["keep_added"], last.get("result") or {}
         return {
             "id": public_id(p["user"], p["source_key"]),
             "user": p["user"],
@@ -73,17 +83,28 @@ class Api:
             ),
             "updated": p["updated"],
             "read": p["read_at"],
+            "radio": self.state.recipe(p["user"], p["source_key"]),
+            "songs_asked": len(last.get("rows") or []),
+            "songs_there": result.get("tracks_in_playlist", 0),
+            "coming": len(result.get("coming") or []) + len(result.get("uploading") or []),
+            "to_review": len(result.get("waiting") or []),
+            "missing": len(result.get("missing") or []),
+            "over_limit": len(result.get("over_limit") or []),
             "keep_added": bool(self.cfg.keep_added(user, last.get("source_ref")) if own is None else own),
         }
 
     def playlists(self, who):
         return {"playlists": [self._playlist(p) for p in self._playlists(who)]}
 
-    def playlist(self, who, pid):
-        """One playlist: the songs reckonerr offers in it and why, and what's kept out."""
+    def _find(self, who, pid):
         p = next((p for p in self._playlists(who) if public_id(p["user"], p["source_key"]) == pid), None)
         if not p:
             raise Refused(404, "no such playlist")
+        return p
+
+    def playlist(self, who, pid):
+        """One playlist: the songs reckonerr offers in it and why, and what's kept out."""
+        p = self._find(who, pid)
         memory, which = self.state.memory, (p["user"], p["source_key"])
         shelf = {s["song_id"]: s["server_song_id"] for s in memory.shelf(*which)}
         runs = memory.runs(*which, count=1)
@@ -101,7 +122,7 @@ class Api:
                 for sid in [s["server_song_id"]]
             ],
             "removed": [
-                {"song": r["song_id"], "artist": r["artist"], "title": r["title"], "at": r["at"]}
+                {"id": r["id"], "song": r["song_id"], "artist": r["artist"], "title": r["title"], "at": r["at"]}
                 for r in memory.removals(p["user"])
                 if r["source_key"] == p["source_key"]
             ],
@@ -205,6 +226,211 @@ class Api:
             log.warning("sync of %s for %s failed: %s", sub.label, owner.name, e)
             subscriptions.note_failure(self.state, sub, owner, e, self.now())
 
+    # -- the radio -----------------------------------------------------------------------
+    def _one(self, who):
+        """The one person something is for."""
+        if len(who) != 1:
+            raise Refused(400, "say whom it's for: ?user=")
+        return self.cfg.user(next(iter(who)))
+
+    def _delivery(self, user, source_ref=None):
+        keep = self.cfg.keep_added(user, source_ref)
+        return ServerPlaylist(self.server_for(user), self.state, user, self.now, keep_added=keep)
+
+    def search(self, who, text):
+        user, text = self._one(who), (text or "").strip()[:MAX_TEXT]
+        if len(text) < 2:
+            return {"songs": []}
+        try:
+            found = gather.catalogue(text)
+        except Exception as e:  # noqa: BLE001 - the library's own songs are still something
+            log.info("searching Deezer failed: %s", e)
+            found = []
+        return {"songs": previews.search(self.server_for(user), found, text)}
+
+    def radio_settings(self, who):
+        """The radio's knobs: their range, and what they are for this listener."""
+        user = self._one(who)
+        mine, names = self.previews.settings(user, {}), [f.name for f in dataclasses.fields(radio.Settings)]
+        return {
+            "settings": {n: getattr(mine, n) for n in names},
+            "config": {n: getattr(self.cfg.radio, n) for n in names},
+            "range": {n: radio.LIMITS.get(n, (0, 100)) for n in names},
+            "style": bool(self.cfg.audiomuse.url),
+        }
+
+    def set_radio_defaults(self, who, body):
+        user, given = self._one(who), self._settings(body)
+        self.state.keep_radio_defaults(user.name, given)
+        return self.radio_settings(who)
+
+    @staticmethod
+    def _settings(body):
+        given = body.get("settings") or {}
+        if not isinstance(given, dict):
+            raise Refused(400, "settings must be an object")
+        # none for `new` means: whether a song is owned doesn't matter
+        return {str(k): v if v is None and k == "new" else radio.setting(str(k), v) for k, v in given.items()}
+
+    def preview(self, who, body):
+        user = self._one(who)
+        starts, style, left = body.get("start"), body.get("style") or "", body.get("left_out") or []
+        if not isinstance(starts, list) or not 1 <= len(starts) <= radio.MOST_STARTS:
+            raise Refused(400, f"start must be a list of 1 to {radio.MOST_STARTS} songs")
+        songs = []
+        for s in starts:
+            pair = [s.get("artist"), s.get("title")] if isinstance(s, dict) else [None]
+            if not all(isinstance(x, str) and 0 < len(x.strip()) <= MAX_TEXT for x in pair):
+                raise Refused(400, "each song needs an artist and a title")
+            songs.append([x.strip() for x in pair])
+        if not isinstance(style, str) or len(style) > MAX_TEXT:
+            raise Refused(400, "style must be a few words")
+        if not isinstance(left, list) or not all(isinstance(x, str) for x in left):
+            raise Refused(400, "left_out must be a list of songs' keys")
+        seed = body.get("seed")
+        if seed is not None and (not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed < 10**9):
+            raise Refused(400, "seed must be a whole number")
+        key = self._find(who, body["playlist"])["source_key"] if body.get("playlist") else None
+        return self.previews.make(
+            user,
+            songs,
+            style=" ".join(style.split()),
+            given=self._settings(body),
+            seed=seed,
+            left_out=left,
+            playlist=key,
+        )
+
+    def save(self, who, body):
+        """Make a preview a playlist: at once with the songs that are there; the others are
+        asked for in the background, and join as they arrive."""
+        user, name = self._one(who), body.get("name")
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= MAX_TEXT:
+            raise Refused(400, "the playlist needs a name")
+        name = " ".join(name.split())
+        try:
+            src, there, recipe = self.previews.take(user, body.get("preview"))
+        except previews.Gone:
+            raise Refused(410, "that list is no longer kept: make it again") from None
+        key = station.key_for(name)
+        if self.state.playlist_for(user.name, key) and body.get("replace") is not True:
+            raise Refused(409, f"you already have a radio called {name!r}")
+        src = dataclasses.replace(src, title=name, key=key)
+        with self.state.only_one(f"saving {user.name}|{key}") as mine:
+            if not mine:
+                raise Refused(409, "it's being saved already")
+            delivery = self._delivery(user)
+            p = station.begin(self.cfg, self.state, self.trawlerr, delivery, src, there=there, user=user)
+            self.state.keep_recipe(user.name, key, recipe)
+        self.follower.watch(p["id"])
+        rest = (self.cfg, self.state, self.trawlerr, delivery, p)
+        threading.Thread(target=self._ask, args=rest, name=f"radio {p['id']}", daemon=True).start()
+        return {"playlist": public_id(user.name, key), "songs": len(p["rows"]), "there": len(there)}
+
+    @staticmethod
+    def _ask(*rest):
+        try:
+            station.ask_for_rest(*rest)
+        except Exception as e:  # noqa: BLE001 - the follower tries it again
+            log.warning("asking for the songs of %s failed: %s", rest[-1]["name"], e)
+
+    # -- playlists: changes ----------------------------------------------------------------
+    def keep_added(self, who, pid, keep):
+        p = self._find(who, pid)
+        if keep is not None and not isinstance(keep, bool):
+            raise Refused(400, "keep must be true, false, or null for the default")
+        self.state.keep_added(p["user"], p["source_key"], keep)
+        return self._playlist(self._find(who, pid))
+
+    def restore(self, who, pid, removal):
+        p = self._find(who, pid)
+        found = [r for r in self.state.memory.removals(p["user"]) if r["source_key"] == p["source_key"]]
+        if removal not in [r["id"] for r in found] or not self.state.memory.restore(removal, self.now()):
+            raise Refused(404, "that song isn't one you took out")
+        return self.playlist(who, pid)
+
+    def more(self, who, pid):
+        """Ask again for a radio's songs that weren't found, or were over the limit."""
+        pl = self._find(who, pid)
+        if not self.state.recipe(pl["user"], pl["source_key"]):
+            raise Refused(409, "only for radios: a schedule tries again by itself")
+        user, p = self.cfg.user(pl["user"]), self.state.latest_applied(pl["user"], pl["source_key"])
+        delivery = self._delivery(user)
+        if not p or (p["result"] or {}).get("asked") is False or not station.again(self.state, delivery, p):
+            raise Refused(409, "there's nothing to ask for again")
+        self.follower.watch(p["id"])
+        rest = (self.cfg, self.state, self.trawlerr, delivery, p)
+        threading.Thread(target=self._ask, args=rest, name=f"radio {p['id']}", daemon=True).start()
+        return {"asked": pid}
+
+    def delete(self, who, pid):
+        p = self._find(who, pid)
+        if self._playlist(p)["subscription"]:
+            raise Refused(409, "it's made on a schedule, so it would come back: take it out of the config first")
+        self.server_for(self.cfg.user(p["user"])).delete(p["playlist_id"])
+        self.state.drop_playlist(p["user"], p["source_key"])
+        return {"deleted": pid}
+
+    # -- reviews: songs trawlerr isn't sure of ---------------------------------------------------
+    def reviews(self, who):
+        out = []
+        for pl in self._playlists(who):
+            p = self.state.latest_applied(pl["user"], pl["source_key"])
+            result = (p or {}).get("result") or {}
+            waiting = {str(n): (result.get("tracks") or {}).get(str(n)) for n in result.get("waiting") or []}
+            waiting = {n: m for n, m in waiting.items() if m}
+            if not waiting:
+                continue
+            rows = {r["n"]: r for r in p["rows"]}
+            try:
+                current = fetching.tracks(waiting, self.trawlerr)
+            except HttpError as e:
+                if e.status != 404:
+                    raise
+                continue
+            for n, t in sorted(current.items()):
+                if t["state"] != "awaiting_review":
+                    continue
+                r, rec, e = t.get("review") or {}, t.get("recording") or {}, rows[n]["entry"]
+                keep = ("candidate", "file", "format", "length", "length_matches")
+                alternatives = [a for a in r.get("alternatives") or [] if isinstance(a, dict) and not a.get("chosen")]
+                out.append(
+                    {
+                        "plan": p["id"],
+                        "row": n,
+                        "playlist": public_id(pl["user"], pl["source_key"]),
+                        "playlist_name": pl["name"],
+                        "wanted": {k: e.get(k) for k in ("artist", "title", "album", "length")},
+                        "why": rows[n]["why"],
+                        "recording": {k: rec.get(k) for k in ("artist", "title", "length", "identified")},
+                        "candidates": [{k: c.get(k) for k in keep} for c in r.get("candidates") or []],
+                        "alternatives": [
+                            {k: a.get(k) for k in ("mbid", "title", "album", "length", "disambiguation")}
+                            for a in alternatives
+                        ],
+                        "expires_at": r.get("expires_at"),
+                    }
+                )
+        return {"reviews": out}
+
+    def decide(self, who, plan_id, row, body):
+        p = self.state.plan(plan_id)
+        if not p or p["id"] != plan_id or p["user"] not in who:
+            raise Refused(404, "no such song to review")
+        found = ((p.get("result") or {}).get("tracks") or {}).get(str(row))
+        action = body.get("action")
+        if not found or action not in ("accept", "pick", "another", "retry", "cancel"):
+            raise Refused(404 if not found else 400, "no such song to review" if not found else "no such answer")
+        said = {k: body[k] for k in ("action", "candidate", "mbid") if k in body}
+        try:
+            self.trawlerr.decide(*found, said)
+        except HttpError as e:
+            if e.status in (400, 404, 409):
+                raise Refused(409, "trawlerr didn't take that answer: it may have been answered already") from None
+            raise
+        self.follower.watch(plan_id)
+        return {"answered": action}
+
     # -- limits --------------------------------------------------------------------------
     def limits(self, who):
         """Automatic downloads used in the last 24 hours. limit: None means none."""
@@ -233,8 +459,9 @@ def may_see(api, rec):
     return names if rec["people"] is None else names & set(rec["people"])
 
 
-def answer(api, rec, method, path, query):
-    """(status, answer) for a request with a good key."""
+def answer(api, rec, method, path, query, *, body=None):
+    """(status, answer) for a request with a good key, or from someone signed in."""
+    body = body or {}
     who = may_see(api, rec)
     asked = query.get("user")
     if asked is not None:
@@ -244,6 +471,30 @@ def answer(api, rec, method, path, query):
     if method == "POST":
         if m := re.fullmatch(r"/api/v1/subscriptions/([0-9a-f]{12})/sync", path):
             return 202, api.sync(who, m.group(1))
+        if path == "/api/v1/radio/preview":
+            try:
+                return 200, api.preview(who, body)
+            except ValueError as e:  # a setting that can't be, or nothing to go on
+                raise Refused(400, str(e)) from None
+        if path == "/api/v1/radio/save":
+            return 202, api.save(who, body)
+        if path == "/api/v1/radio/settings":
+            try:
+                return 200, api.set_radio_defaults(who, body)
+            except ValueError as e:
+                raise Refused(400, str(e)) from None
+        if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|delete)", path):
+            if m.group(2) == "keep-added":
+                return 200, api.keep_added(who, m.group(1), body.get("keep"))
+            if m.group(2) == "restore":
+                return 200, api.restore(who, m.group(1), body.get("id"))
+            if m.group(2) == "more":
+                return 202, api.more(who, m.group(1))
+            if not (rec["manage"] or rec.get("session")):
+                raise Refused(403, "deleting needs a key that may manage, or someone signed in")
+            return 200, api.delete(who, m.group(1))
+        if m := re.fullmatch(r"/api/v1/reviews/([0-9a-f]{1,16})/([0-9]{1,6})", path):
+            return 202, api.decide(who, m.group(1), int(m.group(2)), body)
         raise Refused(404, "not found")
     if path == "/api/v1/me":
         return 200, {
@@ -251,11 +502,16 @@ def answer(api, rec, method, path, query):
             "users": sorted(who),
             "everyone": rec["people"] is None,
             "manage": rec["manage"],
+            "signed_in": bool(rec.get("session")),
         }
     if path == "/api/v1/runs":
         count = _number(query, "count", 20, MAX_RUNS)
         return 200, api.runs(who, query.get("playlist"), _number(query, "before", None), count)
-    for name in ("playlists", "subscriptions", "limits"):
+    if path == "/api/v1/search":
+        return 200, api.search(who, query.get("q"))
+    if path == "/api/v1/radio/settings":
+        return 200, api.radio_settings(who)
+    for name in ("playlists", "subscriptions", "limits", "reviews"):
         if path == f"/api/v1/{name}":
             return 200, getattr(api, name)(who)
     if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})", path):
@@ -274,7 +530,7 @@ def make_handler(api, keys):
         def log_message(self, fmt, *args):
             log.debug("%s %s", self.address_string(), fmt % args)
 
-        def _send(self, status, payload):
+        def _send(self, status, payload, extra=None):
             body = json.dumps(payload).encode()
             self.send_response(status)
             for k, v in (
@@ -282,33 +538,116 @@ def make_handler(api, keys):
                 ("Content-Length", str(len(body))),
                 ("Cache-Control", "no-store"),
                 ("X-Content-Type-Options", "nosniff"),
+                *(extra or {}).items(),
             ):
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _skip_body(self):
-            """No route takes a body: one that's sent is read and left."""
+        def _body(self):
+            """What was sent, a JSON object, or {} for nothing."""
             size = (self.headers.get("Content-Length") or "0").strip()
             if self.headers.get("Transfer-Encoding") or not (size.isascii() and size.isdigit()):
                 raise Refused(400, "bad Content-Length")
             if len(size) > 9 or int(size) > MAX_BODY:
                 raise Refused(413, "request too large")
-            self.rfile.read(int(size))
+            text = self.rfile.read(int(size))
+            if not text.strip():
+                return {}
+            try:
+                body = json.loads(text)
+            except (ValueError, RecursionError):
+                raise Refused(400, "the body isn't JSON") from None
+            if not isinstance(body, dict):
+                raise Refused(400, "the body must be a JSON object")
+            return body
+
+        def _who(self):
+            """The key's record, or one like it for someone signed in to the page."""
+            if given := self.headers.get("X-Api-Key"):
+                return keys.check(given)
+            user = api.signin.user(web.session_token(self.headers)) if api.cfg.server.web else None
+            if not user:
+                return None
+            if self.command == "POST" and self.headers.get(web.CSRF_HEADER) != "1":
+                raise Refused(403, f"changes from the web page need the {web.CSRF_HEADER} header")
+            return {"name": user, "people": [user], "manage": False, "session": True}
+
+        def _login(self, body):
+            name, password = body.get("username"), body.get("password")
+            if not isinstance(name, str) or not isinstance(password, str) or len(name) + len(password) > 2000:
+                raise Refused(400, "username and password are needed")
+            try:
+                found = api.signin.login(name, password, self.client_address[0])
+            except TooMany:
+                raise Refused(429, "too many wrong passwords: wait a few minutes") from None
+            except (HttpError, OSError) as e:
+                log.warning("Navidrome couldn't be asked about a sign-in: %s", e)
+                raise Refused(502, "Navidrome can't be asked just now: try again in a moment") from None
+            if not found:
+                raise Refused(401, "that isn't right, or this account isn't set up in reckonerr")
+            self._send(200, {"name": found[1]}, {"Set-Cookie": web.cookie(found[0])})
+
+        def _listen(self, who, song_id):
+            """A song from the library, passed on from the music server."""
+            user = api._one(who)
+            part = self.headers.get("Range")
+            part = part if part and re.fullmatch(r"bytes=[0-9]*-[0-9]*", part) else None
+            try:
+                found = api.server_for(user).stream(song_id, part)
+            except HttpError as e:
+                raise Refused(404 if e.status in (400, 404) else 502, "that song can't be played") from None
+            with found:
+                kind = found.headers.get("Content-Type") or ""
+                if not kind.startswith(("audio/", "application/ogg", "video/mp4")):  # an error, said with a 200
+                    raise Refused(404, "that song can't be played")
+                self.send_response(206 if found.status == 206 else 200)
+                self.send_header("Content-Type", kind)
+                for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
+                    if found.headers.get(name):
+                        self.send_header(name, found.headers[name])
+                self.send_header("Cache-Control", "private, max-age=600")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                shutil.copyfileobj(found, self.wfile, 65536)
+
+        def _clip(self, query):
+            """Sends the player on to Deezer's 30 seconds of a song."""
+            artist, title = (query.get("artist") or "")[:MAX_TEXT], (query.get("title") or "")[:MAX_TEXT]
+            if not artist or not title:
+                raise Refused(400, "artist and title are needed")
+            where = gather.clip(artist, title, query.get("isrc"))
+            if not where or not web.CLIPS.fullmatch(where):
+                raise Refused(404, "Deezer has nothing to listen to for this song")
+            self._send(302, {}, {"Location": where})
 
         def _handle(self):
             try:
-                self._skip_body()
+                body = self._body()
                 url = urllib.parse.urlsplit(self.path)
                 path = url.path.rstrip("/")
+                if self.command == "GET" and not url.path.startswith("/api/") and api.cfg.server.web:
+                    return web.serve(self, path)
                 if self.command == "GET" and path == "/api/v1/health":
                     return self._send(200, {"status": "ok", "version": __version__})
-                rec = keys.check(self.headers.get("X-Api-Key"))
+                if self.command == "POST" and path in ("/api/v1/login", "/api/v1/logout") and api.cfg.server.web:
+                    if self.headers.get(web.CSRF_HEADER) != "1":
+                        raise Refused(403, f"signing in and out needs the {web.CSRF_HEADER} header")
+                    if path == "/api/v1/login":
+                        return self._login(body)
+                    api.signin.logout(web.session_token(self.headers))
+                    return self._send(200, {}, {"Set-Cookie": web.cookie("", 0)})
+                rec = self._who()
                 if not rec or not may_see(api, rec):
-                    raise Refused(401, "missing or wrong API key (X-Api-Key)")
+                    raise Refused(401, "missing or wrong API key (X-Api-Key), or not signed in")
                 query = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query, keep_blank_values=True).items()}
-                return self._send(*answer(api, rec, self.command, path, query))
+                if self.command == "GET" and path == "/api/v1/clip":
+                    return self._clip(query)
+                if self.command == "GET" and (m := re.fullmatch(r"/api/v1/listen/([A-Za-z0-9_-]{1,64})", path)):
+                    who = may_see(api, rec)
+                    return self._listen(who & {query["user"]} if "user" in query else who, m.group(1))
+                return self._send(*answer(api, rec, self.command, path, query, body=body))
             except Refused as e:
                 return self._send(e.status, {"error": str(e)})
             except (ConnectionError, TimeoutError):  # the client left, or never finished asking
@@ -324,9 +663,10 @@ def make_handler(api, keys):
 
 
 def run(api, host, port, stop, look_every=5):
-    """Serve until `stop` is set, from the moment there's a key to serve."""
+    """Serve until `stop` is set: at once with the web page, else from the moment there's a
+    key to serve."""
     keys = Keys(api.state, api.now)
-    while not keys.list():
+    while not api.cfg.server.web and not keys.list():
         if stop.wait(look_every):
             return
     try:

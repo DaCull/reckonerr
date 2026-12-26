@@ -145,6 +145,29 @@ class Several:
         return [f"{self.failed} {self.what} couldn't be read ({why})"]
 
 
+# -- for the web page --------------------------------------------------------------------------
+def catalogue(text, count=8):
+    """Songs that fit a search, owned or not: [(artist, title, album)]."""
+    return [
+        (t["artist"]["name"], t["title"], (t.get("album") or {}).get("title"))
+        for t in _deezer("search", q=text, limit=count)
+    ]
+
+
+def clip(artist, title, isrc=None):
+    """Where Deezer has 30 seconds of a song to listen to, or None. Such an address only
+    works for a while."""
+    found = ask(f"{DEEZER}/track/isrc:{isrc}") or {} if isrc and isrc.isalnum() else {}
+    if found.get("preview"):
+        return found["preview"]
+    quoted = f'artist:"{artist}" track:"{title}"'.replace("\\", "")
+    for q in (quoted, f"{artist} {title}"):
+        for t in _deezer("search", q=q, limit=10):
+            if t.get("preview") and is_it(artist, title, t["artist"]["name"], t["title"]):
+                return t["preview"]
+    return None
+
+
 # -- Deezer ------------------------------------------------------------------------------------
 def _deezer(path, **q):
     for tries in range(3):

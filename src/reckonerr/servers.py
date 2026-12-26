@@ -4,9 +4,12 @@ The rest of reckonerr only knows MusicServer. Navidrome is the only one supporte
 tested; another needs a class here and a line in SERVERS. A song is known by the
 server's own ID for it (server_song_id elsewhere), which means nothing on another server."""
 
+import urllib.parse
+import urllib.request
+
 from . import __version__
 from .gather import credited
-from .util import HttpError, http_json, norm
+from .util import HttpError, http_json, norm, open_url
 
 # extras a server may have; what needs a missing one is switched off
 PLAYS = "plays"  # how often a user played each song
@@ -75,6 +78,23 @@ class MusicServer:
 
     def describe(self, playlist_id, comment):
         """Set a playlist's comment."""
+        raise NotImplementedError
+
+    def delete(self, playlist_id):
+        """Delete a playlist."""
+        raise NotImplementedError
+
+    def search(self, text, count):
+        """The library's songs that fit a search, best first, as playlist_entries has them."""
+        raise NotImplementedError
+
+    def stream(self, song_id, part=None):
+        """A song's file, as an open HTTP answer to read from. part: a Range header's value."""
+        raise NotImplementedError
+
+    @classmethod
+    def sign_in(cls, url, name, password):
+        """The account's name if the password is right, else None."""
         raise NotImplementedError
 
 
@@ -220,8 +240,46 @@ class Navidrome(MusicServer):
     def describe(self, playlist_id, comment):
         self._call("updatePlaylist", playlistId=playlist_id, comment=comment)
 
+    def delete(self, playlist_id):
+        try:
+            self._call("deletePlaylist", id=playlist_id)
+        except SubsonicError as e:
+            if e.code != NOT_FOUND:
+                raise
+
+    def search(self, text, count):
+        query = norm(text) or text
+        found = self._call("search3", query=query, songCount=count, artistCount=0, albumCount=0)
+        return [self._entry(s) for s in (found.get("searchResult3") or {}).get("song") or []]
+
+    def stream(self, song_id, part=None):
+        params = {
+            "apiKey": self.api_key,
+            "v": "1.16.1",
+            "c": f"reckonerr-{__version__}",
+            "id": song_id,
+            "format": "raw",
+        }
+        url = f"{self.url}/rest/stream?{urllib.parse.urlencode(params)}"
+        return open_url(urllib.request.Request(url, headers={"Range": part} if part else {}), timeout=30)
+
+    @classmethod
+    def sign_in(cls, url, name, password):
+        try:  # its web page's own way: the password never ends up in an address
+            body = {"username": name, "password": password}
+            said = http_json("POST", url.rstrip("/") + "/auth/login", body=body, timeout=15, retries=0)
+        except HttpError as e:
+            if e.status in (400, 401, 403):
+                return None
+            raise
+        return (said or {}).get("username") or None
+
 
 SERVERS = {"navidrome": Navidrome}
+
+
+def sign_in(cfg, name, password):
+    return SERVERS["navidrome"].sign_in(cfg.navidrome.url, name, password)
 
 
 def connect(cfg, user):

@@ -1,12 +1,17 @@
 """A radio as a playlist: the songs it picked, handed to the same steps as an import (what's
 there already, fetching by policy and within the download limit, the playlist)."""
 
-from . import __version__, importer
+import logging
+
+from . import __version__, availability, fetching, importer
+from .config import Subscription
 from .gather import credited, title_key
 from .limits import Allowance
 from .radio import why
 from .sources import MBID, Entry, Source
 from .util import norm
+
+log = logging.getLogger("reckonerr")
 
 
 def name_for(p, style=""):
@@ -50,6 +55,11 @@ def source(p, songs, name, ref):
     return Source(name, key_for(name), ref, entries, "radio", __version__), {n: i for n, i in there.items() if i}
 
 
+def _is_there(row, song_id):
+    row.pop("unchecked", None)
+    row.update(status="owned", server_song_id=song_id, confidence="exact", why="in the library")
+
+
 def save(cfg, state, trawlerr, delivery, src, *, there, user, limited=True, checking=lambda i, n, row: None,
          progress=lambda st: None):  # fmt: skip
     """Make the playlist; returns (plan, result). there: the songs the radio found in the
@@ -57,8 +67,7 @@ def save(cfg, state, trawlerr, delivery, src, *, there, user, limited=True, chec
     rows = importer.plan(src, trawlerr, checking, user=user.name)
     for r in rows:
         if r["n"] in there and r["status"] != "blocked":
-            r.pop("unchecked", None)
-            r.update(status="owned", server_song_id=there[r["n"]], confidence="exact", why="in the library")
+            _is_there(r, there[r["n"]])
     p = state.plan(state.save_plan(user.name, src, src.title, rows))
     allowance = None
     if limited:
@@ -75,3 +84,100 @@ def save(cfg, state, trawlerr, delivery, src, *, there, user, limited=True, chec
         allowance=allowance,
     )
     return p, result
+
+
+# -- without waiting: the web page's way -----------------------------------------------------------
+def _unattended(cfg, user):
+    """The settings of a run nobody sits and waits for: a subscription's."""
+    sub = Subscription("", user=user.name)
+    return cfg.downloads_for(sub), {**cfg.review_for(sub), "user": user.name}
+
+
+def begin(cfg, state, trawlerr, delivery, src, *, there, user):
+    """Make the playlist from the songs that are there, at once; returns its plan. The
+    others are asked for by ask_for_rest."""
+    known = [e for e in src.entries if e.position in there]
+    rows = {r["n"]: r for r in availability.resolve(known, trawlerr, user=user.name)}  # they may be blocked
+    for n, r in rows.items():
+        if r["status"] != "blocked":
+            _is_there(r, there[n])
+    later = {
+        e.position: availability.classify(e, None) | {"later": True} for e in src.entries if e.position not in there
+    }
+    everything = [(rows | later)[e.position] for e in src.entries]
+    p = state.plan(state.save_plan(user.name, src, src.title, everything))
+    result = importer.publish(p, delivery, trawlerr, {}, state=state, coming=list(later), make=True)
+    result["asked"] = not later
+    importer.keep(p, result, delivery, state)
+    return state.plan(p["id"])
+
+
+def ask_for_rest(cfg, state, trawlerr, delivery, p):
+    """Ask trawlerr for the songs of a plan that `begin` left for later, without waiting for
+    them: follow.py adds them as they arrive. Asked once, whoever comes first."""
+    with state.only_one(f"asking {p['id']}") as mine:
+        p = state.plan(p["id"])
+        if mine and p and (p["result"] or {}).get("asked") is False:
+            _ask_for_rest(cfg, state, trawlerr, delivery, p)
+
+
+def _ask_for_rest(cfg, state, trawlerr, delivery, p):
+    user = cfg.user(p["user"])
+    (per_run, per_day), settings = _unattended(cfg, user)
+    rows, later = p["rows"], [r for r in p["rows"] if r.get("later")]
+    entries, before = [Entry(**r["entry"]) for r in later], p["result"].get("tracks") or {}
+    found = {r["n"]: r for r in availability.resolve(entries, trawlerr, user=user.name)}
+    p["rows"] = rows = [found.get(r["n"], r) for r in rows]
+    removed = importer.unwanted(p, state.memory.songs_of(rows), delivery)
+    allowance = Allowance(state, user.name, p["source_key"], p["id"], per_run=per_run, per_day=per_day, tool="radio",
+                          now=delivery.now)  # fmt: skip
+    mapping, held, over, failed = {}, [], [], {}
+    others = {r["n"] for r in rows} - found.keys()
+    try:
+        mapping, held, over = fetching.fetch(
+            rows,
+            trawlerr,
+            cfg.import_.policy(),
+            settings=settings,
+            allowance=allowance,
+            leave_out=removed | others,
+            wait=False,
+        )
+    except Exception as e:  # noqa: BLE001 - said in the playlist's page, song by song
+        log.warning("asking trawlerr for the songs of %s failed: %s", p["name"], e)
+        why = f"trawlerr couldn't be asked ({type(e).__name__})"
+        failed = {r["n"]: why for r in rows if r["n"] in found and not availability.ready(r)}
+    mapping = {n: v for n, v in before.items() if int(n) not in found} | mapping
+    result = importer.publish(
+        p, delivery, trawlerr, mapping, state=state, held=held, over_limit=over, failed=failed, make=True
+    )
+    result["trawlerr_request"] = next((job for job, _ in mapping.values()), None)
+    result["asked"] = True
+    importer.keep(p, result, delivery, state)
+    if mapping:
+        settle(state, p["id"], result)
+
+
+def settle(state, plan_id, result):
+    """Songs that turned out to need no download don't count towards the limit."""
+    kept = {n for k in ("fetched", "coming", "waiting", "uploading") for n in result.get(k) or []}
+    state.give_back_rows(plan_id, [int(n) for n in result.get("tracks") or {} if int(n) not in kept])
+
+
+def again(state, delivery, p):
+    """Put the songs of a plan that weren't found, or were over the limit, back in line for
+    ask_for_rest; how many."""
+    result = p["result"]
+    rows = {m["n"] for m in result.get("missing") or []} | set(result.get("over_limit") or [])
+    for r in p["rows"]:
+        if r["n"] in rows:
+            r["later"] = True
+    if rows:
+        gone = {
+            "missing": [],
+            "over_limit": [],
+            "asked": False,
+            "coming": sorted({*(result.get("coming") or []), *rows}),
+        }
+        importer.keep(p, {**result, **gone}, delivery, state)
+    return len(rows)

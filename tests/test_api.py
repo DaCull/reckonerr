@@ -64,9 +64,10 @@ def served(tmp_path, monkeypatch):
 
 def test_who_is_asking(served):
     assert served.ask("/health", None) == (200, {"status": "ok", "version": api.__version__})
-    assert served.get("/me") == {"name": "me app", "users": ["me"], "everyone": False, "manage": False}
+    assert served.get("/me") == {"name": "me app", "users": ["me"], "everyone": False, "manage": False,
+                                  "signed_in": False}  # fmt: skip
     assert served.get("/me", "admin") == {
-        "name": "admin app", "users": ["me", "other"], "everyone": True, "manage": True,
+        "name": "admin app", "users": ["me", "other"], "everyone": True, "manage": True, "signed_in": False,
     }  # fmt: skip
 
 
@@ -210,7 +211,7 @@ def test_a_started_run_that_fails_says_so(served):
 
 def test_odd_requests(served):
     assert served.ask("/nowhere")[0] == 404 and served.ask("/playlists", method="POST")[0] == 404
-    assert served.ask("/me", method="POST", body="x" * 20_000)[0] == 413
+    assert served.ask("/me", method="POST", body="x" * 60_000)[0] == 413
     with socket.create_connection(("127.0.0.1", served.port), timeout=5) as s:
         s.sendall(b"POST /api/v1/me HTTP/1.1\r\nHost: x\r\nContent-Length: -5\r\n\r\n")
         assert b" 400 " in s.recv(200)
@@ -257,6 +258,7 @@ def test_it_doesnt_listen_without_a_key(tmp_path, monkeypatch):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
+    w.cfg.server.web = False
     answers = api.Api(w.cfg, w.state, None, None)
     t = threading.Thread(target=api.run, args=(answers, "127.0.0.1", port, stop, 0.02))
     t.start()
@@ -293,6 +295,7 @@ def test_keys_from_the_version_before(tmp_path):
     state = State(str(tmp_path / "s.db"))
     state.conn.executescript(
         "ALTER TABLE api_keys DROP COLUMN people; ALTER TABLE api_keys DROP COLUMN manage; DROP TABLE gathered;"
+        "DROP TABLE web_sessions; DROP TABLE radios; DROP TABLE radio_defaults;"
         "INSERT INTO api_keys (id, name, user, hash, created) "
         "VALUES ('1', 'mine', 'me', 'a', 1), ('2', 'all', NULL, 'b', 2);"
         "PRAGMA user_version = 5;"

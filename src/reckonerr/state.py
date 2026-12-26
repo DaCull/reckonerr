@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from . import keys, memory
+from . import keys, memory, signin
 
 log = logging.getLogger("reckonerr")
 
@@ -55,6 +55,7 @@ CREATE TABLE gathered (
     PRIMARY KEY (seed, service, depth)
 );
 """,
+    7: signin.LAYOUT_7,
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -221,6 +222,17 @@ class State:
             p["result"] = json.loads(p["result"]) if p["result"] else None
         return p
 
+    def newer_plan(self, p, within_s=7200):
+        """Whether there's a newer run of the same playlist: one that's done, or that may
+        still be at it."""
+        return bool(
+            self._one(
+                "SELECT 1 AS yes FROM plans WHERE user = ? AND source_key = ? AND created > ? "
+                "AND (applied IS NOT NULL OR created > ?) LIMIT 1",
+                (p["user"], p["source_key"], p["created"], time.time() - within_s),
+            )
+        )
+
     def mark_applied(self, plan_id, result, rows=None):
         request = (result or {}).get("trawlerr_request")
         if rows is None:
@@ -270,6 +282,30 @@ class State:
         """A playlist's own choice: do songs the listener adds stay? None: the config's."""
         keep = None if keep is None else int(keep)
         self._exec("UPDATE playlists SET keep_added = ? WHERE user = ? AND source_key = ?", (keep, user, source_key))
+
+    def drop_playlist(self, user, source_key):
+        """Forget a playlist that was deleted, but not what was played in it."""
+        with self.write() as c:
+            for table in ("playlists", "shelf", "added", "removed", "radios"):
+                c.execute(f"DELETE FROM {table} WHERE user = ? AND source_key = ?", (user, source_key))
+
+    # -- radios ------------------------------------------------------------------
+    def keep_recipe(self, user, source_key, recipe):
+        self._exec(
+            "INSERT OR REPLACE INTO radios (user, source_key, recipe, at) VALUES (?, ?, ?, ?)",
+            (user, source_key, json.dumps(recipe), time.time()),
+        )
+
+    def recipe(self, user, source_key):
+        r = self._one("SELECT recipe FROM radios WHERE user = ? AND source_key = ?", (user, source_key))
+        return json.loads(r["recipe"]) if r else None
+
+    def radio_defaults(self, user):
+        r = self._one("SELECT settings FROM radio_defaults WHERE user = ?", (user,))
+        return json.loads(r["settings"]) if r else {}
+
+    def keep_radio_defaults(self, user, settings):
+        self._exec("INSERT OR REPLACE INTO radio_defaults (user, settings) VALUES (?, ?)", (user, json.dumps(settings)))
 
     def playlists(self, user=None):
         with self.lock:
@@ -333,6 +369,12 @@ class State:
     def give_back_downloads(self, ids):
         with self.lock:
             self.conn.executemany("DELETE FROM downloads WHERE id = ?", [(i,) for i in ids])
+            self.conn.commit()
+
+    def give_back_rows(self, plan_id, rows):
+        """These songs of a plan needed no download after all."""
+        with self.lock:
+            self.conn.executemany("DELETE FROM downloads WHERE plan_id = ? AND row = ?", [(plan_id, n) for n in rows])
             self.conn.commit()
 
     def downloads_used(self, user, since):

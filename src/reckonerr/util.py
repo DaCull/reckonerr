@@ -29,6 +29,15 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirects)
 
 
+def open_url(request, timeout=60):
+    """An answer to read from bit by bit; HttpError if it's refused."""
+    try:
+        return _opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        with e:
+            raise HttpError(e.code, request.full_url, str(e.reason)) from None
+
+
 def http_json(method, url, *, params=None, headers=None, body=None, timeout=60, retries=2):
     """Send a request, decode a JSON answer. Retries connection errors and 429; 5xx
     only for GET (a POST that failed with 500 may still have been carried out)."""

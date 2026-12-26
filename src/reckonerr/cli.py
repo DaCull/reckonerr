@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-from . import __version__, api, config, fetching, importer, radio, servers, sound, station, subscriptions, tools
+from . import __version__, api, config, fetching, follow, importer, radio, servers, sound, station, subscriptions, tools
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
@@ -283,6 +283,10 @@ def cmd_serve(ctx, args):
         answers = api.Api(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server)
         where = (ctx.cfg.server.host, ctx.cfg.server.port)
         threading.Thread(target=api.run, args=(answers, *where, stop), name="api starter", daemon=True).start()
+        follower = answers.follower
+    else:
+        follower = follow.Follower(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server)
+    threading.Thread(target=follower.run, args=(stop,), name="follower", daemon=True).start()
     with contextlib.suppress(KeyboardInterrupt):
         while not stop.is_set():
             if ctx.cfg.subscriptions:

@@ -54,10 +54,13 @@ downloads_per_day = 100              # per user, in any 24 hours, over all their
 keep_added_imports = false           # playlists imported by hand
 keep_added_subscriptions = false     # playlists re-imported on a schedule
 
-# reckonerr's own API. It only listens once there's a key (`reckonerr keys`); 0: never.
+# reckonerr's web page and API. People sign in with their Navidrome account, if they're in
+# [[users]] below. web = false: only the API, and only once there's a key (`reckonerr keys`).
+# port = 0: neither.
 [server]
 host = "0.0.0.0"
 port = 7980
+web = true
 
 # The radio's knobs (`reckonerr radio`); the README lists them all.
 # [radio]

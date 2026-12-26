@@ -31,13 +31,15 @@ def action_for(row, policy):
     return policy.get(row["confidence"], "review")
 
 
-def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None, allowance=None, leave_out=()):
+def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None, allowance=None, leave_out=(),
+          wait=True):  # fmt: skip
     """One trawlerr request for every row that needs fetching or review. Returns the
     mapping row number -> [request id, track index], rows the policy skipped, and rows
     over the download limit (allowance; None: no limit).
     carry: rows still waiting in an earlier run's review ({row: [request, index]}),
     which aren't asked for again.
-    leave_out: rows the listener doesn't want, which aren't asked for at all."""
+    leave_out: rows the listener doesn't want, which aren't asked for at all.
+    wait=False: come back as soon as they're asked for (follow.py sees to the rest)."""
     carry = carry or {}
     send, skipped = [], []
     for r in rows:
@@ -68,8 +70,8 @@ def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, ca
         if allowance:
             allowance.not_sent(e)
         raise
-    final = trawlerr.wait(job_id, progress)
-    if allowance:
+    final = trawlerr.wait(job_id, progress) if wait else None
+    if allowance and wait:
         states = [t["state"] for t in final["tracks"]]
         allowance.settle({r["n"]: states[i] for i, (r, _) in enumerate(send) if i < len(states)})
     mapping.update({str(r["n"]): [job_id, i] for i, (r, _) in enumerate(send)})
@@ -93,8 +95,8 @@ def tracks(mapping, trawlerr):
 
 def outcome(rows, current, left_out=()):
     """Songs in source order (row number, server song ID), plus what was fetched, is missing, waits for your
-    review, waits in an uploader's queue, or is blocked for the user."""
-    ids, fetched, missing, waiting, uploading, blocked = [], [], [], [], [], []
+    review, waits in an uploader's queue, is blocked for the user, or is still being fetched."""
+    ids, fetched, missing, waiting, uploading, blocked, coming = [], [], [], [], [], [], []
     for r in rows:
         if r["skip"] or r["n"] in left_out:
             continue
@@ -112,7 +114,9 @@ def outcome(rows, current, left_out=()):
             waiting.append(r["n"])
         elif t and t["state"] == "waiting_for_uploader":
             uploading.append(r["n"])
+        elif t and t["state"] in ("queued", "working"):
+            coming.append(r["n"])
         else:
             why = (t or {}).get("reason") or (t or {}).get("state") or "no song ID from the music server"
             missing.append({"n": r["n"], "label": f"{r['entry']['artist']} - {r['entry']['title']}", "why": why})
-    return ids, fetched, missing, waiting, uploading, blocked
+    return ids, fetched, missing, waiting, uploading, blocked, coming

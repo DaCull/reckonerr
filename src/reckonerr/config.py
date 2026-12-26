@@ -102,10 +102,11 @@ class Playlists:
 
 @dataclass
 class Server:
-    """reckonerr's own API. It only listens once there's a key (`reckonerr keys`)."""
+    """reckonerr's own web page and API."""
 
     host: str = "0.0.0.0"
     port: int = 7980  # 0: never listen
+    web: bool = True  # the web page; without it, only the API, once there's a key for it (`reckonerr keys`)
 
 
 @dataclass
@@ -233,7 +234,7 @@ def _limit(value):
 
 def check_types(cls, values, where):
     """Each setting must be the kind of value its field is (ValueError naming it)."""
-    kinds = {str: "a text", int: "a whole number", float: "a number"}
+    kinds = {str: "a text", int: "a whole number", float: "a number", bool: "true or false"}
     for f in dataclasses.fields(cls):
         if f.name not in values:
             continue
@@ -248,8 +249,10 @@ def check_types(cls, values, where):
             continue
         if f.type not in kinds:
             continue
-        fits = isinstance(v, (int, float) if f.type is float else f.type) and not isinstance(v, bool)
-        if not fits or (f.type is not str and not math.isfinite(v)):
+        fits = isinstance(v, (int, float) if f.type is float else f.type) and (
+            f.type is bool or not isinstance(v, bool)
+        )
+        if not fits or (f.type in (int, float) and not math.isfinite(v)):
             raise ValueError(f"{where} {f.name} must be {kinds[f.type]} (not {v!r})")
 
 

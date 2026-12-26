@@ -18,16 +18,29 @@ def unwanted(p, songs, delivery):
     return {n for n, song in songs.items() if song in out}
 
 
-def publish(p, delivery, trawlerr, mapping, *, state, held=(), over_limit=()):
-    """Read back what each row became and make the playlist match."""
+UNSCANNED_S = 86400  # a file that's there without a song ID: the music server will come across it
+
+
+def publish(p, delivery, trawlerr, mapping, *, state, held=(), over_limit=(), coming=(), failed=None, make=False):
+    """Read back what each row became and make the playlist match. coming: rows that are
+    still to be asked for; failed: {row: why} for ones that couldn't be; make: make the
+    playlist even if nothing is in it yet."""
+    failed = failed or {}
     rows = p["rows"]
     current = fetching.tracks(mapping, trawlerr) if mapping else {}
     delivery.look(p["source_key"])  # right before it changes: the listener may have been at it
     songs = state.memory.songs_of(rows)
     removed = unwanted(p, songs, delivery)
-    offered, fetched, missing, waiting, uploading, blocked = fetching.outcome(
-        rows, current, {*held, *over_limit, *removed}
+    offered, fetched, missing, waiting, uploading, blocked, underway = fetching.outcome(
+        rows, current, {*held, *over_limit, *removed, *coming, *failed}
     )
+    if current and delivery.now() - (p.get("created") or 0) < UNSCANNED_S:
+        unscanned = {
+            n for n, t in current.items() if t["state"] in ("in_library", "fetched") and not t.get("server_song_id")
+        }
+        underway += [m["n"] for m in missing if m["n"] in unscanned]
+        missing = [m for m in missing if m["n"] not in unscanned]
+    missing += [{"n": r["n"], "label": label(r), "why": failed[r["n"]]} for r in rows if r["n"] in failed]
     ids = [song for _, song in offered]
     result = {
         "tracks": mapping,  # row number -> [trawlerr request, track index]
@@ -36,6 +49,7 @@ def publish(p, delivery, trawlerr, mapping, *, state, held=(), over_limit=()):
         "missing": missing,
         "waiting": waiting,
         "uploading": uploading,  # waiting in an uploader's queue
+        "coming": sorted({*coming, *underway} - removed),  # being fetched
         "blocked": blocked,  # left out: blocked for this user
         "skipped": [r["n"] for r in rows if r["skip"]],
         "held_back": list(held),
@@ -47,9 +61,9 @@ def publish(p, delivery, trawlerr, mapping, *, state, held=(), over_limit=()):
     # hiccup, not an empty playlist
     unfound = any(t["state"] in ("in_library", "fetched") and not t.get("server_song_id") for t in current.values())
     # likewise if songs only wait for the download limit: last week's list stays until then
-    if ids or (delivery.known(p["source_key"]) and not unfound and not over_limit):  # it follows, even to empty
+    if ids or make or (delivery.known(p["source_key"]) and not unfound and not over_limit):  # it follows, even to empty
         note = f"Imported by reckonerr from {p['source_ref']}: {len(ids)} of {len(rows)} tracks."
-        if not ids:
+        if not ids and not result["coming"]:
             note += " None of them are playable right now."
         asked = [(sid, songs[n]) for n, sid in offered]
         result["playlist_id"] = delivery.publish(p["source_key"], p["name"], ids, note, asked)
@@ -124,11 +138,11 @@ def apply(
     own = [job for n, (job, _) in mapping.items() if int(n) not in carry]
     result["trawlerr_request"] = own[0] if own else None  # this run's own request, not a carried one
     result["carried"] = sorted(carry)
-    _keep(p, result, delivery, state)
+    keep(p, result, delivery, state)
     return result
 
 
-def _keep(p, result, delivery, state):
+def keep(p, result, delivery, state):
     state.mark_applied(p["id"], result, p["rows"])
     state.memory.record(p, result, delivery.now())
 
@@ -142,7 +156,7 @@ def refresh(p, trawlerr, delivery, state):
         **result,
         **publish(p, delivery, trawlerr, result.get("tracks") or {}, state=state, held=held, over_limit=over),
     }
-    _keep(p, result, delivery, state)
+    keep(p, result, delivery, state)
     return result
 
 
@@ -166,7 +180,7 @@ def review(p, trawlerr, delivery, state, ask, *, progress=lambda st: None):
         trawlerr.wait(job, progress)
     held, over = result.get("held_back") or [], result.get("over_limit") or []
     result = {**result, **publish(p, delivery, trawlerr, mapping, state=state, held=held, over_limit=over)}
-    _keep(p, result, delivery, state)
+    keep(p, result, delivery, state)
     return result
 
 
@@ -226,6 +240,9 @@ def result_report(p, result):
         for n in result["uploading"]:
             e = rows[n]["entry"]
             lines.append(f"  {n:>3}. {e['artist']} - {e['title']}")
+    if result.get("coming"):
+        lines.append("on their way (`reckonerr serve` adds them as they arrive):")
+        lines += [f"  {n:>3}. {rows[n]['entry']['artist']} - {rows[n]['entry']['title']}" for n in result["coming"]]
     if result.get("blocked"):
         lines.append(f"left out, blocked for {p['user']}:")
         lines += [f"  {m['n']:>3}. {m['label']}" for m in result["blocked"]]

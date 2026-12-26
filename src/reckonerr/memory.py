@@ -165,6 +165,7 @@ STATUSES = (
     ("missing", "missing"),
     ("waiting", "waiting"),
     ("uploading", "uploading"),
+    ("coming", "coming"),
     ("blocked", "blocked"),
     ("skipped", "skipped"),
     ("held_back", "skipped"),
@@ -459,7 +460,8 @@ class Memory:
     def forget(self, user, everything):
         """Delete what's remembered about one listener. everything: also what keeps their
         playlists updated in place (for someone who has left the config)."""
-        tables = ["reactions", "removed", "shelf", "added", "downloads", "misses", "plans"]
+        tables = ["reactions", "removed", "shelf", "added", "downloads", "misses", "plans", "radios",
+                  "radio_defaults", "web_sessions"]  # fmt: skip
         with self.state.write() as c:
             c.execute("DELETE FROM run_songs WHERE run_id IN (SELECT id FROM runs WHERE user = ?)", (user,))
             for table in ["runs", *tables, *(["playlists"] if everything else [])]:

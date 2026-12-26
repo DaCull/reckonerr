@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir '.[youtube]' && rm -rf /src
 
 ENV RECKONERR_CONFIG=/config/reckonerr.toml PYTHONUNBUFFERED=1
 VOLUME /config
-# the API, once there's a key for it (reckonerr keys)
+# the web page and the API
 EXPOSE 7980
 WORKDIR /config
 # time-zone data, so TZ (e.g. TZ=America/Phoenix in compose) sets the local time used in output

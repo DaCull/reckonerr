@@ -463,7 +463,7 @@ def why(song, artist, homes, titles=()):
 # -- a run ---------------------------------------------------------------------------------------
 def start_song(text, trawlerr, user):
     """The starting song as MusicBrainz knows it, if trawlerr can say; (Entry, note)."""
-    artist, dash, title = text.partition(" - ")
+    artist, dash, title = text.partition(" - ") if isinstance(text, str) else (text[0], "-", text[1])
     if not dash or not artist.strip() or not title.strip():
         raise ValueError('give the starting song as "Artist - Title"')
     start = Entry(1, artist.strip(), title.strip())
@@ -705,7 +705,7 @@ class Radio:
         return start, start_id, [note] if note else []
 
     def prepare(self, texts, settings, *, style="", fresh=False):
-        """texts: the starting songs, "Artist - Title"; the first gives the radio its name.
+        """texts: the starting songs, "Artist - Title" or (artist, title); the first gives the radio its name.
         style: a word or a few that say which side of them is meant, such as "disco"."""
         listener, style = sound.connect(self.cfg), " ".join(style.split())
         clock, self.took = Clock(), []

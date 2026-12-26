@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.18, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.19, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
 
 ## Written mostly by AI: human review wanted
 
@@ -286,10 +286,30 @@ Music has no official way to be asked; the radio uses
 [ytmusicapi](https://github.com/sigma67/ytmusicapi), reckonerr's only (and optional)
 dependency: `pip install 'reckonerr[youtube]'`. The container has it.
 
+## Web page
+
+`http://<your server>:7980`, for each person in the config: they sign in with their own
+Navidrome account and see only what's theirs. reckonerr asks Navidrome whether the password
+is right and doesn't keep it. An account that isn't in `[[users]]` can't get in.
+
+- **Radio**: pick songs to start from and see what it would play, and why. Turning a knob,
+  leaving a song out or rolling again takes no time once it has asked around. Every song has
+  a play button: yours play in full, others as Deezer's 30-second clip (your browser gets that
+  from Deezer).
+- **Saving** makes the playlist at once with the songs you have. The others are fetched in the
+  background, within the download limit, and join as they arrive, also after a restart.
+- **Playlists**: what's in each one and why, what's on its way, what you took out.
+- **Activity**: downloads used, what was made, and songs trawlerr isn't sure of, which you can
+  answer there.
+
+Publish the port in compose (`ports: ["7980:7980"]`). It speaks plain HTTP, so keep it on a
+private network, or behind a proxy that adds TLS. `[server] web = false` turns the page off
+and leaves the API.
+
 ## API
 
-For a web page, a player or another program. It listens on port 7980 once there's a key,
-and not before. It's meant for our own programs so far, and may still change.
+For a player or another program; the web page uses it too. It's on port 7980. It's meant for
+our own programs so far, and may still change.
 
 ```sh
 reckonerr keys --add "web page" --everyone    # one service for all users
@@ -300,7 +320,7 @@ reckonerr keys --revoke player
 
 A key is for a service. The service says whom it's asking for with `?user=`, and is
 trusted to know who is signed in; without it, it sees everything it may see. `--manage`
-is for services that will change settings, once the API can.
+is for services that may also delete playlists, and change settings once the API can.
 
 Send the key as `X-Api-Key`. Paths are under `/api/v1`, answers are JSON, times are
 seconds since 1970, and an error is `{"error": "..."}`.
@@ -314,9 +334,16 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | `GET /subscriptions` | schedules, the last result, the next run |
 | `POST /subscriptions/<id>/sync` | starts a run, within the download limit, and doesn't wait for it |
 | `GET /limits` | automatic downloads used, and the limit |
+| `GET /search?q=` | songs to start from: the library's own, then Deezer's |
+| `GET /radio/settings`, `POST /radio/settings` | the radio's knobs for this listener; their own defaults |
+| `POST /radio/preview` | `{"start": [{"artist", "title"}], "style", "settings", "seed", "left_out"}`: what it would play |
+| `POST /radio/save` | `{"preview": <its id>, "name", "replace"}`: make it a playlist, without waiting for the downloads |
+| `POST /playlists/<id>/keep-added`, `/restore`, `/more`, `/delete` | keep songs they add; let one back in; ask again for what wasn't found; delete it |
+| `GET /reviews`, `POST /reviews/<plan>/<row>` | songs trawlerr isn't sure of; the answer to one |
+| `GET /listen/<song>`, `GET /clip?artist=&title=` | a song from the library; Deezer's clip of one |
 
-It speaks plain HTTP: keep it on a private network, or behind a proxy that adds TLS.
-`[server] port = 0` turns it off for good.
+What's for one person needs `?user=` if the key is for several. `[server] port = 0` turns the
+API and the web page off.
 
 ## How it's built
 

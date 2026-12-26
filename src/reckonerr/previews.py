@@ -1,0 +1,145 @@
+"""The radio for the web page: previews that are quick to change, and saving one.
+
+Asking the services takes seconds; choosing from what they said takes none. So what was
+gathered for a few radios is kept in memory for a while, and turning a knob, leaving a song
+out or rolling again only chooses anew."""
+
+import collections
+import dataclasses
+import json
+import random
+import secrets
+import threading
+import time
+
+from . import radio, station
+from .gather import artist_key, credited, title_key
+
+KEEP_S, KEEP = 3600, 12  # gathered radios, and previews that can still be saved
+KEEP_LISTS = 200
+# the knobs that change what's asked or how it's put together, and not only what's chosen
+GATHERING = ("weight_sound", "sound_mix", "weight_style", "sound_starts", "listenbrainz_songs",
+             "weight_deezer", "weight_youtube", "weight_listenbrainz")  # fmt: skip
+
+
+class Gone(Exception):
+    """That preview isn't kept any more."""
+
+
+class Previews:
+    def __init__(self, cfg, state, trawlerr, server_for, now=time.time):
+        self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
+        self.lock = threading.Lock()
+        self.gathered = collections.OrderedDict()  # what was asked -> [a lock of its own, Prepared or None, when]
+        self.lists = collections.OrderedDict()  # preview ID -> (user name, Source, there, recipe, when)
+
+    # -- settings --------------------------------------------------------------------
+    def settings(self, user, given):
+        """The config's knobs, then the listener's own, then this radio's."""
+        out = dataclasses.replace(self.cfg.radio)
+        for some in (self.state.radio_defaults(user.name), given):
+            for name, value in some.items():
+                setattr(out, name, radio.setting(name, "ignore" if name == "new" and value is None else value))
+        return out
+
+    # -- previews --------------------------------------------------------------------
+    def _prepared(self, user, starts, style, settings):
+        far, looks = settings.distance >= radio.FAR, settings.new is not None
+        knobs = [getattr(settings, k) for k in GATHERING]
+        key = json.dumps([user.name, starts, style.casefold(), far, looks, knobs])
+        with self.lock:
+            for k in [k for k, e in self.gathered.items() if self.now() - e[2] > KEEP_S]:
+                del self.gathered[k]
+            entry = self.gathered.setdefault(key, [threading.Lock(), None, self.now()])
+            self.gathered.move_to_end(key)
+            while len(self.gathered) > KEEP:
+                self.gathered.popitem(last=False)
+        with entry[0]:  # who asks for the same meanwhile waits for this answer
+            if entry[1] is None:
+                maker = radio.Radio(self.cfg, self.state, self.trawlerr, self.server_for(user), user=user, now=self.now)
+                try:
+                    entry[1] = maker.prepare(starts, settings, style=style)
+                except Exception:
+                    with self.lock:
+                        self.gathered.pop(key, None)
+                    raise
+        return entry
+
+    def make(self, user, starts, *, style="", given=None, seed=None, left_out=(), playlist=None):
+        """What the radio would play. left_out: the IDs of songs that aren't wanted;
+        playlist: the key of the playlist it's for: what was taken out of that stays out."""
+        given = given or {}
+        settings, seed = self.settings(user, given), random.randrange(10**6) if seed is None else seed
+        entry = self._prepared(user, starts, style, settings)
+        with entry[0]:  # choosing writes the scores into the songs
+            p = entry[1]
+            out = {tuple(x.split("|", 1)) for x in left_out if "|" in x}
+            mine = dataclasses.replace(p, songs={k: s for k, s in p.songs.items() if k not in out})
+            if playlist:
+                station.without_removed(mine, self.state, user, playlist)
+            songs, notes = radio.play(mine, settings, seed)
+            name = station.name_for(p, style)
+            recipe = {
+                "starts": [[s.artist, s.title] for s in p.starts], "style": style, "settings": given, "seed": seed,
+            }  # fmt: skip
+            src, there = station.source(mine, songs, name, f"the radio of {_said(p.starts, style)}, seed {seed}")
+            keys = {n: f"{s.by}|{title_key(s.title)}" for n, s in enumerate(songs, len(p.starts) + 1)}
+            asked = list(p.notes)
+        made = secrets.token_hex(8)
+        with self.lock:
+            self.lists[made] = (user.name, src, there, recipe, self.now())
+            while len(self.lists) > KEEP_LISTS or (
+                self.lists and self.now() - next(iter(self.lists.values()))[4] > KEEP_S
+            ):
+                self.lists.popitem(last=False)
+        return {
+            "id": made,
+            "name": name,
+            "seed": seed,
+            "songs": [
+                {
+                    "key": keys.get(e.position),
+                    "start": e.position not in keys,
+                    "artist": e.artist,
+                    "title": e.title,
+                    "album": e.album,
+                    "length": e.length,
+                    "isrc": e.isrc,
+                    "reason": e.reason,
+                    "server_song_id": there.get(e.position),
+                }
+                for e in src.entries
+            ],
+            "helpers": [{"artist": e.artist, "title": e.title} for e in p.helpers],
+            "notes": notes,
+            "services": asked,
+        }
+
+    def take(self, user, made):
+        """A preview's list, to save it."""
+        with self.lock:
+            found = self.lists.get(made)
+        if not found or found[0] != user.name or self.now() - found[4] > KEEP_S:
+            raise Gone
+        return found[1], found[2], found[3]
+
+
+def _said(starts, style):
+    return ", ".join(f"{s.artist} - {s.title}" for s in starts) + (f" ({style})" if style else "")
+
+
+def search(server, found, text, count=8):
+    """Songs to start from: the library's own first, then the catalogue's. found: what the
+    catalogue said, [(artist, title, album)]."""
+    out, seen = [], set()
+    for e in server.search(text, 3 * count):
+        key = (artist_key(e["artist"]), title_key(e["title"]))
+        if key not in seen and len(out) < count // 2:
+            seen |= {(who, key[1]) for who in credited(e["artist"])} | {key}
+            out.append({k: e[k] for k in ("artist", "title", "album", "server_song_id")})
+    for artist, title, album in found:
+        key = (artist_key(artist), title_key(title))
+        if key not in seen and len(out) < count:
+            seen.add(key)
+            out.append({"artist": artist, "title": title, "album": album, "server_song_id": None})
+    return out
