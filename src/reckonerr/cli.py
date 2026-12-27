@@ -867,7 +867,7 @@ def main(argv=None):
     p.add_argument("--length", help="how many songs (default 25)")
     p.add_argument("--years", help="only songs that came out then: 1975-1985, 1975-, -1985")
     p.add_argument("--genres", help='only these genres: "punk, new wave"; not these: "-metal" (--genres=-metal)')
-    p.add_argument("--set", action="append", metavar="NAME=VALUE", help="any other knob; see the README")
+    p.add_argument("--set", action="append", metavar="NAME=VALUE", help="any other knob; see docs/radio.md")
     p.add_argument("--compare", metavar="NAME=A,B,C", help="one preview for each value of a knob, with the same luck")
     p.add_argument("--artists", type=int, metavar="N", help="also show the N closest artists and their scores")
     p.add_argument("--explain", action="store_true", help="show each song's scores")

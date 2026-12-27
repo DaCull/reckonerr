@@ -63,7 +63,7 @@ host = "0.0.0.0"
 port = 7980
 web = true
 
-# The radio's knobs (`reckonerr radio`); the README lists them all.
+# The radio's knobs (`reckonerr radio`); docs/radio.md lists them all.
 # [radio]
 # new = "ignore"             # local, mixed, new, ignore, or 0-100: the share of songs you don't own
 # distance = 10              # 0-100: how far from the starting artist

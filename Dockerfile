@@ -10,7 +10,7 @@ VOLUME /config
 # the web page and the API
 EXPOSE 7980
 WORKDIR /config
-# time-zone data, so TZ (e.g. TZ=America/Phoenix in compose) sets the local time used in output
+# time-zone data, so TZ (e.g. TZ=Europe/Berlin in compose) sets the local time used in output
 RUN [ -d /usr/share/zoneinfo/America ] || (apt-get update && apt-get install -y --no-install-recommends tzdata && rm -rf /var/lib/apt/lists/*)
 # runs as an ordinary user; give the /config volume to UID 1000 (or set user: in compose)
 USER 1000:1000
