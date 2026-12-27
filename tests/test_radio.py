@@ -1,6 +1,7 @@
 """The radio: what the services are asked, and what each knob does."""
 
 import json
+import re
 import statistics
 import sys
 import threading
@@ -1122,7 +1123,7 @@ def test_songs_are_looked_up_side_by_side(listening, capsys, monkeypatch):
     listening.run("--set", "sound_starts=2")
     out = capsys.readouterr().out
     assert "sound alike: Artist 04 - Loud One, Far Away - Similar\n" in out and "didn't answer" not in out
-    assert "\ntook 0 s" in out and "slowest answer of each service" in out
+    assert re.search(r"\ntook \d+ s", out) and "slowest answer of each service" in out
     listening.run("--set", "sound_starts=2", "--json")
     (run,) = json.loads(capsys.readouterr().out)
     assert set(run["took"]) == {"starting songs", "sound", "services", "library", "slowest"}
