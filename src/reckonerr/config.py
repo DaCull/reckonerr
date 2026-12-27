@@ -1,4 +1,6 @@
-"""One TOML config file; API keys may also come from the environment."""
+"""One TOML config file, and the environment over it: any setting as RECKONERR__SECTION__KEY
+(two underscores, as the *arr apps have it), shorter names for the keys, and one listener
+as RECKONERR_USER, so that a small setup needs no file."""
 
 import dataclasses
 import math
@@ -265,12 +267,53 @@ def check_types(cls, values, where):
             raise ValueError(f"{where} {f.name} must be {kinds[f.type]} (not {v!r})")
 
 
+def from_environment(raw, env=None):
+    """Put what the environment says into a config file's contents. An empty one isn't set."""
+    env = {k: v.strip() for k, v in (os.environ if env is None else env).items() if v.strip()}
+    known = {f.name.rstrip("_"): f.type for f in dataclasses.fields(Config) if dataclasses.is_dataclass(f.type)}
+    for name, text in sorted(env.items()):
+        parts = name.split("__")
+        if parts[0].upper() != "RECKONERR" or len(parts) == 1:
+            continue
+        section, key = [p.lower() for p in parts[1:]] if len(parts) == 3 else ("", "")
+        kind = (
+            next((f.type for f in dataclasses.fields(known[section]) if f.name == key), None)
+            if section in known
+            else None
+        )
+        if kind is None:
+            raise ValueError(
+                f"{name}: there's no such setting (RECKONERR__SECTION__KEY, such as RECKONERR__TRAWLERR__URL)"
+            )
+        raw.setdefault(section, {})[key] = text if section == "radio" else parse(text, kind)
+    if env.get("RECKONERR_USER") and not raw.get("users"):
+        one = {"name": env["RECKONERR_USER"]}
+        for key in ("navidrome_api_key", "listenbrainz_user", "listenbrainz_token"):
+            one[key] = env.get(f"RECKONERR_USER_{key.upper()}", "")
+        raw["users"] = [one]
+
+
+def parse(text, kind):
+    """A setting's text as the kind of value it is, or as it is if it can't be."""
+    if kind is bool:
+        return {"true": True, "false": False}.get(text.lower(), text)
+    if kind is str:
+        return text
+    for number in (int, float):
+        try:
+            return number(text)
+        except ValueError:
+            pass
+    return text
+
+
 def load(path=None):
     path = path or os.environ.get("RECKONERR_CONFIG", DEFAULT_PATH)
     raw = {}
     if os.path.exists(path):
         with open(path, "rb") as f:
             raw = tomllib.load(f)
+    from_environment(raw)
     cfg = Config()
     for section, values in raw.items():
         if section == "users":

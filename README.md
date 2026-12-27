@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.20, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
+Status: v0.21, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
 a schedule, and **radio**, playlists grown from a song that can renew themselves.
 
 ## Written mostly by AI: human review wanted
@@ -27,6 +27,30 @@ it's one function or the whole design. The places where a mistake would hurt mos
 the API clients (`clients.py`, `servers.py`, `util.py`), the scheduler (`subscriptions.py`)
 and how playlists get replaced (`delivery.py`). Please open an issue or a pull request; blunt is
 fine. For security problems, see [SECURITY.md](SECURITY.md).
+
+## Install
+
+reckonerr needs trawlerr and Navidrome. trawlerr's
+[install steps](https://github.com/DaCull/trawlerr#install) start all of them together, from one
+compose file. To add it to what you have:
+
+```yaml
+  reckonerr:
+    image: ghcr.io/dacull/reckonerr:latest    # or a version, such as 0.21
+    restart: unless-stopped
+    user: "1000:1000"                         # must own the folder below
+    environment:
+      TZ: America/Phoenix
+      RECKONERR_TRAWLERR_API_KEY: ...         # trawlerr's fetch key
+      RECKONERR_USER: ...                     # your Navidrome user name
+      RECKONERR_USER_NAVIDROME_API_KEY: ...   # Navidrome: your name, top right > Players & API keys
+    ports: ["7980:7980"]
+    volumes: ["./data/reckonerr:/config"]
+```
+
+It expects them at `http://trawlerr:7979` and `http://navidrome:4533`; `RECKONERR__TRAWLERR__URL`
+and `RECKONERR__NAVIDROME__URL` say otherwise. Then `reckonerr check-config` (in the container)
+tries each connection. What changed between versions is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Import
 
@@ -400,7 +424,10 @@ docker exec reckonerr reckonerr import plan /config/imports/Road\ Trip.csv
 ```
 
 Configuration: [config.example.toml](config.example.toml), at
-`/config/reckonerr.toml` (keep it `chmod 600`). Apart from the radio's optional
+`/config/reckonerr.toml` (keep it `chmod 600`). For one person the file is optional: any setting
+can come from the environment as `RECKONERR__SECTION__KEY` (two underscores, as in the *arr
+apps), and then wins over the file, and `RECKONERR_USER` and `RECKONERR_USER_NAVIDROME_API_KEY`
+name the listener. Several people, and subscriptions, need the file. Apart from the radio's optional
 YouTube Music source, it needs only Python's standard library. Set the container's time zone (`TZ=America/Phoenix`, say, under
 `environment:` in compose) so times in reckonerr's output, like "answer by 14:03",
 are local. reckonerr keeps the newest `[state] keep_plans` (10) plans for each user

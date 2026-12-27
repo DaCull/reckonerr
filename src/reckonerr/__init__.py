@@ -1,3 +1,3 @@
 """reckonerr: playlist bots for trawlerr and Navidrome."""
 
-__version__ = "0.20.0"
+__version__ = "0.21.0"

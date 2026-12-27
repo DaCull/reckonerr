@@ -1,0 +1,62 @@
+# A tag such as v1.2.3 becomes a release: tested, then built for x86-64 and ARM, and published
+# as ghcr.io/dacull/reckonerr. What's new comes from CHANGELOG.md.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  stack:
+    uses: DaCull/trawlerr/.github/workflows/stack.yml@main
+    with:
+      reckonerr_ref: ${{ github.sha }}
+  publish:
+    needs: [test, stack]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/dacull/reckonerr
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The version, and what's new in it
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" pyproject.toml || { echo "pyproject.toml has another version"; exit 1; }
+          awk -v v="## $version " 'index($0 " ", v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "CHANGELOG.md says nothing about $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "MINOR=${version%.*}" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+      - name: Both kinds start; only then is it the newest
+        run: |
+          for p in amd64 arm64; do
+            docker run --rm --pull always --platform "linux/$p" "$IMAGE:$VERSION" --version | tee said.txt
+            grep -qx "reckonerr $VERSION" said.txt
+          done
+          docker buildx imagetools create -t "$IMAGE:$MINOR" -t "$IMAGE:latest" "$IMAGE:$VERSION"
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "reckonerr $VERSION" --notes-file notes.md
