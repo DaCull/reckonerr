@@ -372,7 +372,7 @@ async function pageRadio() {
       return input;
     };
     const genres = h("input", { class: "in", value: R.set.genres ?? defaults.settings.genres ?? "", placeholder: "punk, new wave, -metal", maxlength: 200, onchange: () => { R.set.genres = genres.value.trim(); changed(); } });
-    return [h("div", { class: "row" }, h("span", { class: "strong grow" }, "Came out"), box("from_year", "From this year"), "to", box("to_year", "To this year")),
+    return [h("div", { class: "stack" }, h("span", { class: "strong" }, "Came out"), h("div", { class: "row" }, "from", box("from_year", "From this year"), "to", box("to_year", "To this year"))),
       h("label", { class: "field" }, "Genres (with a minus: not that one)", genres)];
   }
   function controls() {
