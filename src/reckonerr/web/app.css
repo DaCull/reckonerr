@@ -162,3 +162,5 @@ dialog .row { justify-content: flex-end; }
   .t.fold:not(.play) th, .t.fold:not(.play) td { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) { .wait.busy img { animation: none; } .songs.old { transition: none; } }
+dialog.wide { width: min(680px, 94vw); max-width: none; }
+textarea.report { width: 100%; box-sizing: border-box; font: 12px/1.5 ui-monospace, monospace; resize: vertical; }

@@ -1,0 +1,21 @@
+name: Something's wrong
+description: A bug, or something that didn't do what you expected
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The bug report
+      description: "Activity > Bug report, or `docker exec reckonerr reckonerr report`. It has no songs, people, addresses or keys in it, but have a look before you post it."
+      render: markdown
+  - type: textarea
+    id: setup
+    attributes:
+      label: Anything unusual about your setup?
+      description: Synology, Unraid, a very large library, a VPN ...

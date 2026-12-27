@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.21, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
+Status: v0.22, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
 a schedule, and **radio**, playlists grown from a song that can renew themselves.
 
 ## Written mostly by AI: human review wanted
@@ -377,6 +377,7 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | `GET /runs`, `GET /runs/<id>` | past runs, newest first (`?playlist=`, `?count=` up to 100, `?before=<id>`); one song by song |
 | `GET /subscriptions` | schedules, the last result, the next run |
 | `POST /subscriptions/<id>/sync` | starts a run, within the download limit, and doesn't wait for it |
+| `GET /report` | the bug report (someone signed in, or a key that may manage) |
 | `GET /limits` | automatic downloads used, and the limit |
 | `GET /search?q=` | songs to start from: the library's own, then Deezer's |
 | `GET /radio/settings`, `POST /radio/settings` | the radio's knobs for this listener; their own defaults |
@@ -437,6 +438,12 @@ When an update changes the layout of reckonerr's database, it first keeps a copy
 it (`reckonerr.db.before-layout-2`, say). Changes only add to the database, so the
 version before still opens it; a setting that version doesn't know has to come out of
 the config first.
+
+## Something's wrong?
+
+Open an issue with what you did, what happened, and the text from **Activity > Bug report**. It's
+made for posting in public: it has versions, counts and kinds of errors, and no songs, people,
+playlists, addresses or keys. (`reckonerr report` prints it too, without the latest warnings.)
 
 ## Development
 

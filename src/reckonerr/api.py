@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, fetching, gather, previews, radio, renew, servers, station, subscriptions, web
+from . import __version__, fetching, gather, previews, radio, renew, report, servers, station, subscriptions, web
 from .delivery import ServerPlaylist
 from .follow import Follower
 from .keys import Keys
@@ -64,6 +64,7 @@ class Api:
         self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
         self.lock, self.started = threading.Lock(), {}
         self.asking, self.renewing = threading.Lock(), set()
+        self.recent_log = None  # set by serve
         self.streams = collections.Counter()  # songs being passed on, per listener
         self.previews = previews.Previews(cfg, state, trawlerr, server_for, now)
         self.follower = Follower(cfg, state, trawlerr, server_for, now)
@@ -608,6 +609,11 @@ def answer(api, rec, method, path, query, *, body=None):
     if path == "/api/v1/runs":
         count = _number(query, "count", 20, MAX_RUNS)
         return 200, api.runs(who, query.get("playlist"), _number(query, "before", None), count)
+    if path == "/api/v1/report":
+        if not (rec["manage"] or rec.get("session")):
+            raise Refused(403, "the report needs a key that may manage, or someone signed in")
+        made = report.build(api.cfg, api.state, api.trawlerr, api.server_for, recent=api.recent_log, now=api.now)
+        return 200, {"text": made}
     if path == "/api/v1/search":
         return 200, api.search(who, query.get("q"))
     if path == "/api/v1/radio/settings":

@@ -26,6 +26,7 @@ from . import (
     importer,
     radio,
     renew,
+    report,
     servers,
     sound,
     station,
@@ -291,10 +292,13 @@ def cmd_serve(ctx, args):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    recent = report.RecentLog()
+    logging.getLogger().addHandler(recent)
     log = logging.getLogger("reckonerr")
     log.info("reckonerr %s: %d subscription(s)", __version__, len(ctx.cfg.subscriptions))
     if ctx.cfg.server.port:
         answers = api.Api(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server)
+        answers.recent_log = recent
         where = (ctx.cfg.server.host, ctx.cfg.server.port)
         threading.Thread(target=api.run, args=(answers, *where, stop), name="api starter", daemon=True).start()
         follower = answers.follower
@@ -687,6 +691,12 @@ def cmd_renew(ctx, args):
     return None
 
 
+def cmd_report(ctx, _args):
+    """A summary to paste into a bug report."""
+    print(report.build(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server), end="")
+    print("Nothing in this names a song, a person or an address. Have a look before you post it.", file=sys.stderr)
+
+
 def cmd_forget(ctx, args):
     """Delete what reckonerr remembers about one listener."""
     configured = args.user in {u.name for u in ctx.cfg.users}
@@ -806,6 +816,8 @@ def main(argv=None):
     p.add_argument("--change", type=int, metavar="N", help="how many of its songs change each time")
     p.add_argument("--user")
     p.set_defaults(fn=cmd_renew)
+    p = sub.add_parser("report", help="a summary to paste into a bug report, with nothing private in it")
+    p.set_defaults(fn=cmd_report)
     p = sub.add_parser("forget", help="delete what's remembered about one listener")
     p.add_argument("user")
     p.add_argument("--yes", action="store_true")

@@ -553,6 +553,23 @@ async function pagePlaylist(id) {
 }
 
 // -- activity --------------------------------------------------------------------------
+async function bugReport() {
+  let text;
+  try { text = (await api("/report")).text; } catch (e) { return complain(e); }
+  const area = h("textarea", { class: "in report", readonly: true, rows: 16, "aria-label": "The report" });
+  area.value = text;
+  const copy = h("button", { class: "btn primary", onclick: async () => {
+    try { await navigator.clipboard.writeText(text); } catch { area.select(); document.execCommand("copy"); } // no clipboard over plain HTTP
+    copy.textContent = "Copied";
+  } }, "Copy");
+  const d = h("dialog", { "aria-label": "Bug report", class: "wide" }, h("div", { class: "stack" }, h("h2", {}, "Bug report"),
+    h("p", { class: "dim" }, "Paste this into an issue on GitHub, with what you did and what happened. It names no songs, people or addresses, but have a look before you post it."),
+    area, h("div", { class: "row" }, h("button", { class: "btn", onclick: () => d.close() }, "Close"),
+      h("a", { class: "btn", href: "https://github.com/DaCull/reckonerr/issues/new/choose", target: "_blank", rel: "noreferrer" }, "Open an issue"), copy)));
+  d.addEventListener("close", () => d.remove());
+  document.body.append(d);
+  d.showModal();
+}
 async function pageActivity() {
   const [{ limits }, { runs }, { playlists }] = await Promise.all([api("/limits"), api("/runs?count=30"), api("/playlists")]);
   const l = limits[0], review = playlists.reduce((n, p) => n + p.to_review, 0), seen = new Set();
@@ -560,7 +577,7 @@ async function pageActivity() {
   const latest = (r) => { const first = !seen.has(r.playlist); seen.add(r.playlist); return first ? playlists.find((p) => p.id === r.playlist) : null; };
   const kind = { radio: "Radio", listenbrainz: "ListenBrainz", file: "Imported list" };
   return [
-    h("h1", {}, "Activity"),
+    h("div", { class: "head" }, h("h1", {}, "Activity"), h("button", { class: "btn", onclick: bugReport }, "Bug report")),
     h("section", { class: "panel pad stack" },
       h("div", { class: "row" }, h("h2", {}, l.limit === null ? `${songs(l.used)} downloaded in the last 24 hours` : `${l.used} of ${l.limit} downloads used in the last 24 hours`),
         l.more_at ? h("span", { class: "push dim" }, `room for more from ${when(l.more_at)}`) : null),
