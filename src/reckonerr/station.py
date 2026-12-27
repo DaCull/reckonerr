@@ -3,11 +3,10 @@ there already, fetching by policy and within the download limit, the playlist)."
 
 import logging
 
-from . import __version__, availability, fetching, importer
+from . import __version__, availability, fetching, importer, mix
 from .config import Subscription
 from .gather import credited, title_key
 from .limits import Allowance
-from .radio import why
 from .sources import MBID, Entry, Source
 from .util import norm
 
@@ -15,6 +14,8 @@ log = logging.getLogger("reckonerr")
 
 
 def name_for(p, style=""):
+    if not p.starts:
+        return mix.NAME + (f", {style}" if style else "")
     start = p.starts[0]
     return f"{start.artist} - {start.title} radio" + (f", {style}" if style else "")
 
@@ -37,6 +38,14 @@ def without_removed(p, state, user, key):
             del p.songs[k]
 
 
+def without_hidden(p, state, user):
+    """Leave out the artists the listener doesn't want suggested, also as guests."""
+    hidden = state.hidden_artists(user.name).keys()
+    for k, s in list(p.songs.items()) if hidden else ():
+        if (credited(s.artist) | {s.by}) & hidden:
+            del p.songs[k]
+
+
 def source(p, songs, name, ref):
     """(the list as a Source, {position: the music server's ID of a song that's there})"""
     entries, there = [], {}
@@ -49,7 +58,7 @@ def source(p, songs, name, ref):
     for s in songs:
         n, mbid = len(entries) + 1, s.ids.get("mbid")
         mbid = mbid if mbid and MBID.fullmatch(mbid) else None
-        reason = why(s, p.artists[s.by], p.homes, p.titles)
+        reason = p.reason(s)
         entries.append(Entry(n, s.artist, s.title, s.album, s.ids.get("isrc"), mbid, s.length, reason))
         there[n] = (s.owned or {}).get("server_song_id")
     return Source(name, key_for(name), ref, entries, "radio", __version__), {n: i for n, i in there.items() if i}

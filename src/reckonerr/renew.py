@@ -7,7 +7,7 @@ import logging
 import random
 import time
 
-from . import previews, radio, station, subscriptions
+from . import mix, previews, radio, station, subscriptions
 from .config import Subscription
 from .delivery import ServerPlaylist
 from .gather import artist_key, credited, first_credited, title_key
@@ -64,10 +64,11 @@ class Old:
     heard: bool = False
     rating: int = 0
     starred: bool = False
+    hidden: bool = False  # its artist isn't to be suggested any more
 
     @property
     def lost(self):
-        return not self.server_id and not self.coming
+        return self.hidden or (not self.server_id and not self.coming)
 
     @property
     def by(self):
@@ -106,7 +107,7 @@ def songs_now(state, which, plan, starts, there):
             "SELECT DISTINCT song_id FROM reactions WHERE user = ? AND source_key = ? AND kind = 'played'", (user, key)
         )
     }
-    coming = may_come(plan)
+    coming, hidden = may_come(plan), state.hidden_artists(user).keys()
     out, numbers = [], memory.songs_of(plan["rows"])
     taken = memory.removed(user, key)
     for r in plan["rows"]:
@@ -127,6 +128,7 @@ def songs_now(state, which, plan, starts, there):
                 song in heard,
                 on.get("rating") or 0,
                 bool(on.get("starred")),
+                bool(credited(e.artist) & hidden),
             )
         )
     return out
@@ -198,8 +200,12 @@ def _renew(cfg, state, trawlerr, server_for, which, *, now, seed):
         raise Stopped("the playlist was deleted in the music app")
     seed = random.randrange(10**6) if seed is None else seed
     settings = previews.settings_for(cfg, state, user, recipe.get("settings") or {})
-    maker = radio.Radio(cfg, state, trawlerr, server, user=user, now=now)
-    p = maker.prepare([tuple(s) for s in recipe["starts"]], settings, style=recipe.get("style") or "")
+    starts, style = [tuple(s) for s in recipe["starts"]], recipe.get("style") or ""
+    listening = bool(recipe.get("listening"))
+    if listening:  # from what they've been playing by now
+        starts = mix.picks(server, state, user, now=now, seed=seed, before=starts)
+    make = previews.maker(cfg, state, trawlerr, server, user, now)
+    p = previews.prepare(make, starts, settings, style=style, listening=listening)
     # that may have taken a while: only now, what they did with it and what arrived
     plan = state.latest_applied(user.name, key)
     delivery = ServerPlaylist(server, state, user, now, keep_added=cfg.keep_added(user, plan and plan["source_ref"]))
@@ -209,6 +215,7 @@ def _renew(cfg, state, trawlerr, server_for, which, *, now, seed):
         raise RuntimeError("the playlist is empty just now, so it's left as it is")
     olds = songs_now(state, which, plan, p.starts, there_now) if plan else []
     station.without_removed(p, state, user, key)
+    station.without_hidden(p, state, user)
     # what goes doesn't come straight back, and the listener's own songs are there already
     here = [(o.entry.artist, o.entry.title) for o in olds]
     here += [(a["artist"], a["title"]) for a in state.memory.added_songs(user.name, key)]
@@ -219,12 +226,12 @@ def _renew(cfg, state, trawlerr, server_for, which, *, now, seed):
     room = max(0, settings.length - len(p.homes))  # as draw counts: one song per starting artist
     stay, _ = split(olds, room - share(cfg, r["change"], room), seed)
     kept = collections.Counter(o.by for o in stay)
-    new, _ = radio.play(p, settings, seed, kept=kept)
+    new, _ = p.play(settings, seed, kept=kept)
     if len(stay) + len(new) < room:  # not enough others go with it: more of the old ones stay
         stay, _ = split(olds, room - len(new), seed)
     if not new:
         raise RuntimeError("nothing new goes with it, so it's left as it is")
-    ref = f"the radio of {previews.said(p.starts, recipe.get('style'))}, seed {seed}"
+    ref = f"the radio of {previews.said(p.origin, style)}, seed {seed}"
     fresh, there = station.source(p, new, known["name"], ref)
     first = len(p.starts)
     made = {id(s): fresh.entries[first + i] for i, s in enumerate(new)}
@@ -245,7 +252,7 @@ def _renew(cfg, state, trawlerr, server_for, which, *, now, seed):
     done = station.begin(cfg, state, trawlerr, delivery, src, there=ids, user=user)
     if under_way:
         station.carry_on(state, delivery, done, plan, under_way)
-    state.keep_recipe(user.name, key, {**recipe, "seed": seed})
+    state.keep_recipe(user.name, key, {**recipe, "starts": [[s.artist, s.title] for s in p.origin], "seed": seed})
     station.ask_for_rest(cfg, state, trawlerr, delivery, done)
     log.info("renewed %s for %s: %d songs stay, %d are new to it", known["name"], user.name, len(stay), len(new))
     return state.plan(done["id"])

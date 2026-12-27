@@ -13,7 +13,7 @@ import secrets
 import threading
 import time
 
-from . import radio, station
+from . import mix, radio, station
 from .gather import artist_key, credited, title_key
 
 KEEP_S, KEEP = 3600, 12  # gathered radios, and previews that can still be saved
@@ -54,10 +54,10 @@ class Previews:
         return settings_for(self.cfg, self.state, user, given)
 
     # -- previews --------------------------------------------------------------------
-    def _prepared(self, user, starts, style, settings):
-        far, looks = settings.distance >= radio.FAR, settings.new is not None
+    def _prepared(self, user, starts, style, settings, listening):
+        far, looks = settings.distance >= radio.FAR, radio.looks_at_library(settings)
         knobs = [getattr(settings, k) for k in GATHERING]
-        key = json.dumps([user.name, starts, style.casefold(), far, looks, knobs])
+        key = json.dumps([user.name, starts, style.casefold(), far, looks, knobs, listening])
         with self.lock:
             for k in [k for k, e in self.gathered.items() if self.now() - e[2] > KEEP_S]:
                 del self.gathered[k]
@@ -67,10 +67,10 @@ class Previews:
                 self.gathered.popitem(last=False)
         with entry[0]:  # who asks for the same meanwhile waits for this answer
             if entry[1] is None:
-                maker = radio.Radio(self.cfg, self.state, self.trawlerr, self.server_for(user), user=user, now=self.now)
+                make = maker(self.cfg, self.state, self.trawlerr, self.server_for(user), user, self.now)
                 try:
                     with self._a_turn(user.name):
-                        entry[1] = maker.prepare(starts, settings, style=style)
+                        entry[1] = prepare(make, starts, settings, style=style, listening=listening)
                 except Exception:
                     with self.lock:
                         self.gathered.pop(key, None)
@@ -91,24 +91,24 @@ class Previews:
             with self.lock:
                 self.waiting[name] -= 1
 
-    def make(self, user, starts, *, style="", given=None, seed=None, left_out=(), playlist=None):
+    def make(self, user, starts, *, style="", given=None, seed=None, left_out=(), playlist=None, listening=False):
         """What the radio would play. left_out: the IDs of songs that aren't wanted;
+        listening: the songs are what they've been playing: each has its own part (mix.py);
         playlist: the key of the playlist it's for: what was taken out of that stays out."""
         given = given or {}
         settings, seed = self.settings(user, given), random.randrange(10**6) if seed is None else seed
-        entry = self._prepared(user, starts, style, settings)
+        entry = self._prepared(user, starts, style, settings, listening)
         with entry[0]:  # choosing writes the scores into the songs
             p = entry[1]
             out = {tuple(x.split("|", 1)) for x in left_out if "|" in x}
             mine = dataclasses.replace(p, songs={k: s for k, s in p.songs.items() if k not in out})
             if playlist:
                 station.without_removed(mine, self.state, user, playlist)
-            songs, notes = radio.play(mine, settings, seed)
+            station.without_hidden(mine, self.state, user)
+            songs, notes = mine.play(settings, seed)
             name = station.name_for(p, style)
-            recipe = {
-                "starts": [[s.artist, s.title] for s in p.starts], "style": style, "settings": given, "seed": seed,
-            }  # fmt: skip
-            src, there = station.source(mine, songs, name, f"the radio of {said(p.starts, style)}, seed {seed}")
+            recipe = recipe_of(p, style, given, seed)
+            src, there = station.source(mine, songs, name, f"the radio of {said(p.origin, style)}, seed {seed}")
             keys = {n: f"{s.by}|{title_key(s.title)}" for n, s in enumerate(songs, len(p.starts) + 1)}
             asked = list(p.notes)
         made = secrets.token_hex(8)
@@ -148,6 +148,23 @@ class Previews:
         if not found or found[0] != user.name or self.now() - found[4] > KEEP_S:
             raise Gone
         return found[1], found[2], found[3]
+
+
+def maker(cfg, state, trawlerr, server, user, now=time.time):  # noqa: PLR0917
+    """Makes a radio.Radio for someone, each time it's called."""
+    return lambda: radio.Radio(cfg, state, trawlerr, server, user=user, now=now)
+
+
+def prepare(make, starts, settings, *, style="", listening=False, fresh=False):
+    if listening:
+        return mix.prepare(make, [tuple(s) for s in starts], settings, style=style, fresh=fresh)
+    return make().prepare(starts, settings, style=style, fresh=fresh)
+
+
+def recipe_of(p, style, given, seed):
+    """What's kept of a radio, to change or renew it later."""
+    out = {"starts": [[s.artist, s.title] for s in p.origin], "style": style, "settings": given, "seed": seed}
+    return out | ({"listening": True} if not p.starts else {})
 
 
 def said(starts, style):

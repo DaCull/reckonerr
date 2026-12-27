@@ -24,6 +24,8 @@ from . import (
     fetching,
     follow,
     importer,
+    mix,
+    previews,
     radio,
     renew,
     report,
@@ -36,6 +38,7 @@ from . import (
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
+from .gather import artist_key, first_credited
 from .keys import Keys
 from .limits import DAY_S
 from .state import State
@@ -499,7 +502,7 @@ def _radio_settings(ctx, args):
 def _radio_line(n, s, p, explain):
     owned = "*" if s.owned else " "
     print(f"{owned}{n:>3}. {s.artist} - {s.title}")
-    print(f"        {radio.why(s, p.artists[s.by], p.homes, p.titles)}")
+    print(f"        {p.reason(s)}")
     if explain:
         parts = ", ".join(f"{k} {v}" for k, v in s.parts.items())
         print(f"        score {s.score:.3f} ({parts}{', offered lately' if s.recent else ''})")
@@ -524,11 +527,21 @@ def cmd_radio(ctx, args):
         tries = [(f"{name} = {v.strip()}", dataclasses.replace(settings, **{name: radio.setting(name, v.strip())}))
                  for v in values.split(",")]  # fmt: skip
     seed = random.randrange(10**6) if args.seed is None else args.seed
-    maker = radio.Radio(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server(user), user=user)
+    make = previews.maker(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server(user), user)
+    listening = args.from_listening
+    if listening:
+        if args.start or args.also or args.artists or args.gathered:
+            raise ValueError("--from-listening goes without a starting song, --with, --artists and --gathered")
+        starts = mix.picks(ctx.server(user), ctx.state, user, seed=seed)
+    elif not args.start:
+        raise ValueError('it needs a song to start from, "Artist - Title", or --from-listening')
+    else:
+        starts = [args.start, *(args.also or [])]
     runs, said = [], set()
     for label, one in tries:
         print(f"asking around{' (' + label + ')' if label else ''}...", file=sys.stderr)
-        p = maker.prepare([args.start, *(args.also or [])], one, style=args.style, fresh=args.fresh and not runs)
+        fresh = args.fresh and not runs
+        p = previews.prepare(make, starts, one, style=args.style, listening=listening, fresh=fresh)
         for note in p.notes:
             if note not in said:
                 said.add(note)
@@ -540,7 +553,8 @@ def cmd_radio(ctx, args):
             )
             delivery.look(station.key_for(name))  # what was taken out until now
             station.without_removed(p, ctx.state, user, station.key_for(name))
-        songs, notes = radio.play(p, one, seed)
+        station.without_hidden(p, ctx.state, user)
+        songs, notes = p.play(one, seed)
         runs.append((label, one, p, songs, notes))
     if args.gathered:
         return print(json.dumps(_radio_gathered(runs[0][2])))
@@ -559,7 +573,7 @@ def cmd_radio(ctx, args):
                 start = radio.artist_key(a.name) in p.homes
                 print(f"  {a.fit:.2f}  {a.name}  ({'a start' if start else places + more})")
         style = f", {args.style.strip()}" if args.style.strip() else ""
-        what = f"{p.starts[0].artist} - {p.starts[0].title}{style}"
+        what = (_songs(p.origin) if listening else f"{p.starts[0].artist} - {p.starts[0].title}") + style
         print(f"\n{label + ': ' if label else ''}radio for {what}  (* you own it)")
         for n, (start, there) in enumerate(zip(p.starts, p.start_ids, strict=True), 1):
             print(f"{'*' if there else ' '}{n:>3}. {start.artist} - {start.title}\n        a starting song")
@@ -595,7 +609,7 @@ def _save_radio(ctx, args, p, songs, *, name, seed, delivery, settings):
     if not songs:
         raise ValueError("it found no songs to go with it, so there's no playlist")
     style = f" ({args.style.strip()})" if args.style.strip() else ""
-    ref = f"the radio of {_songs(p.starts)}{style}, seed {seed}"
+    ref = f"the radio of {_songs(p.origin)}{style}, seed {seed}"
     src, there = station.source(p, songs, name, ref)
     missing = len(src.entries) - len(there)
     print(f'\nmaking "{name}": {len(there)} songs are there, {missing} to get', file=sys.stderr)
@@ -605,8 +619,7 @@ def _save_radio(ctx, args, p, songs, *, name, seed, delivery, settings):
     )  # fmt: skip
     own = {f.name: getattr(ctx.cfg.radio, f.name) for f in dataclasses.fields(settings)}
     given = {k: v for k, v in dataclasses.asdict(settings).items() if v != own[k]}
-    recipe = {"starts": [[s.artist, s.title] for s in p.starts], "style": " ".join(args.style.split()),
-              "settings": given, "seed": seed}  # fmt: skip
+    recipe = previews.recipe_of(p, " ".join(args.style.split()), given, seed)
     ctx.state.keep_recipe(user.name, src.key, recipe)  # the web page can change it then
     print(importer.result_report(plan, result))
     if result["over_limit"]:
@@ -652,11 +665,29 @@ def _radio_json(run, seed):
         "songs": [
             {"artist": s.artist, "title": s.title, "album": s.album, "length": s.length, "ids": s.ids,
              "server_song_id": (s.owned or {}).get("server_song_id"), "score": round(s.score, 4), "parts": s.parts,
-             "reason": radio.why(s, p.artists[s.by], p.homes, p.titles)} for s in songs
+             "reason": p.reason(s)} for s in songs
         ],
         "took": p.took | {"slowest": p.services_took},
         "notes": p.notes + notes,
     }  # fmt: skip
+
+
+def cmd_hide(ctx, args):
+    """Artists that radios don't suggest to someone."""
+    user = ctx.cfg.user(args.user)
+    if args.artist:
+        name = first_credited(args.artist.strip())
+        key = artist_key(name)
+        if not key:
+            raise ValueError("that isn't an artist's name")
+        if args.undo:
+            if key not in ctx.state.hidden_artists(user.name):
+                raise ValueError(f"{name} isn't one of them")
+            ctx.state.show_artist(user.name, key)
+        else:
+            ctx.state.hide_artist(user.name, key, name, time.time())
+    for name in ctx.state.hidden_artists(user.name).values() or ["none: any artist can be suggested"]:
+        print(name)
 
 
 def cmd_renew(ctx, args):
@@ -780,7 +811,8 @@ def main(argv=None):
     p.add_argument("number", type=int, help="its number in `reckonerr removed`")
     p.set_defaults(fn=cmd_restore)
     p = sub.add_parser("radio", help="a playlist from a starting song or a few; only a preview, unless you --save it")
-    p.add_argument("start", help='the starting song: "Artist - Title"')
+    p.add_argument("start", nargs="?", help='the starting song: "Artist - Title"')
+    p.add_argument("--from-listening", action="store_true", help="start from a few songs you played or starred lately")
     p.add_argument("--with", action="append", dest="also", metavar="SONG",
                    help="another starting song, up to four: what they have in common counts most")  # fmt: skip
     p.add_argument("--style", default="", metavar="WORDS",
@@ -816,6 +848,11 @@ def main(argv=None):
     p.add_argument("--change", type=int, metavar="N", help="how many of its songs change each time")
     p.add_argument("--user")
     p.set_defaults(fn=cmd_renew)
+    p = sub.add_parser("hide", help="an artist that radios shouldn't suggest to you; without a name, list them")
+    p.add_argument("artist", nargs="?")
+    p.add_argument("--undo", action="store_true", help="let the artist back in")
+    p.add_argument("--user")
+    p.set_defaults(fn=cmd_hide)
     p = sub.add_parser("report", help="a summary to paste into a bug report, with nothing private in it")
     p.set_defaults(fn=cmd_report)
     p = sub.add_parser("forget", help="delete what's remembered about one listener")

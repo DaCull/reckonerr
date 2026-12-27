@@ -4,6 +4,8 @@ The rest of reckonerr only knows MusicServer. Navidrome is the only one supporte
 tested; another needs a class here and a line in SERVERS. A song is known by the
 server's own ID for it (server_song_id elsewhere), which means nothing on another server."""
 
+import datetime
+import re
 import urllib.parse
 import urllib.request
 
@@ -46,7 +48,8 @@ class MusicServer:
 
     def playlist_entries(self, playlist_id):
         """The songs in a playlist, in order: server_song_id, artist, title, length, mbid,
-        and for this user plays, rating (0: none) and starred (None: the server can't say)."""
+        and for this user plays, rating (0: none), starred (None: the server can't say) and
+        played (when they last played it, or None)."""
         raise NotImplementedError
 
     def songs_by(self, artist):
@@ -84,6 +87,15 @@ class MusicServer:
         """Delete a playlist."""
         raise NotImplementedError
 
+    def played_lately(self):
+        """Songs this user played in the last weeks, as playlist_entries has them, with
+        `played` (when they last did)."""
+        raise NotImplementedError
+
+    def starred(self):
+        """The songs this user starred, as playlist_entries has them."""
+        raise NotImplementedError
+
     def search(self, text, count):
         """The library's songs that fit a search, best first, as playlist_entries has them."""
         raise NotImplementedError
@@ -109,6 +121,15 @@ class SubsonicError(HttpError):
 NOT_FOUND = 70
 SEARCH = 200  # songs per search
 MANY_SONGS = 500
+RECENT_ALBUMS = 40  # albums played last to look at for what was played
+
+
+def timestamp(text):
+    """2026-01-31T12:00:00.123456789Z as seconds; None if it isn't a time."""
+    try:
+        return datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", text).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 class Navidrome(MusicServer):
@@ -168,7 +189,20 @@ class Navidrome(MusicServer):
             "plays": s.get("playCount") or 0,
             "rating": s.get("userRating") or 0,
             "starred": int(bool(s.get("starred"))),
+            "played": timestamp(s.get("played")),
         }
+
+    def played_lately(self):
+        found = self._call("getAlbumList2", type="recent", size=RECENT_ALBUMS).get("albumList2") or {}
+        out = {}
+        for album in found.get("album") or []:
+            for s in (self._call("getAlbum", id=album["id"]).get("album") or {}).get("song") or []:
+                if s.get("played"):
+                    out[s["id"]] = self._entry(s)
+        return list(out.values())
+
+    def starred(self):
+        return [self._entry(s) for s in (self._call("getStarred2").get("starred2") or {}).get("song") or []]
 
     def songs_by(self, artist):
         query = norm(artist) or artist  # quotes and the like have a meaning in a search

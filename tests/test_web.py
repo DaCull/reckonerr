@@ -58,6 +58,13 @@ class Home(Library, Nav):
     def __init__(self, owner, *owned):
         Library.__init__(self, *owned)
         self.lists, self.owner, self.comment = {}, owner, None
+        self.played, self.stars = [], []
+
+    def played_lately(self):
+        return self.played
+
+    def starred(self):
+        return self.stars
 
     def username(self):
         return self.owner

@@ -26,6 +26,7 @@ CACHE_S = 6 * 3600  # what the services said is kept this long, to turn knobs wi
 HOLES_S = 1800  # and this long if part of it was missing
 FAR = 60  # from this distance on, related artists' related artists count too
 RECENT_S = 30 * 86400
+MANY_PLAYS = 3  # a song played this often is a favourite, even if nobody said so
 MOST_STARTS = 5
 NEW = {"local": 0, "mixed": 50, "new": 100, "ignore": None}
 HEARD = 60  # songs that sound alike to ask for
@@ -61,6 +62,8 @@ class Settings:
     weight_familiarity: int = 40
     weight_taste: int = 60  # your ratings, stars and plays (not with new = ignore)
     avoid_repeats: int = 50  # songs offered to you in the last 30 days
+    avoid_artists: int = 0  # and other songs by the artists of those
+    old_favourites: int = 0  # the share of songs that you own and like, but haven't played for a month
     weight_deezer: int = 100
     weight_youtube: int = 100
     weight_listenbrainz: int = 100
@@ -103,6 +106,7 @@ class Song:
     known: float | None = None  # 1: the artist's best known song, 0: the least known one listed
     owned: dict | None = None  # the music server's entry
     recent: bool = False
+    old: bool = False  # an old favourite
     score: float = 0.0
     parts: dict = field(default_factory=dict)
 
@@ -116,6 +120,7 @@ class Artist:
     starts: list = field(default_factory=list)  # with several starting songs: which of them it goes with
     fit: float = 0.0
     far: float = 0.0  # 0: the starting artist, 1: the last on the list
+    recent: bool = False
 
 
 VERSIONS = {"live", "remix", "karaoke", "cover", "instrumental", "demo", "acoustic", "tribute", "slowed", "sped",
@@ -281,6 +286,14 @@ def taste_of(entry):
     return min(1.0, 0.5 + 0.1 * math.log2(1 + (entry.get("plays") or 0)))
 
 
+def old_favourite(entry, now):
+    """Is this a song of theirs that they like, and haven't heard for a while?"""
+    if not entry or 0 < (entry.get("rating") or 0) <= 2:
+        return False
+    liked = entry.get("starred") or (entry.get("rating") or 0) >= 4 or (entry.get("plays") or 0) >= MANY_PLAYS
+    return bool(liked) and now - (entry.get("played") or 0) > RECENT_S
+
+
 def common(which, weights):
     """0-1: how many of the starting songs these are, going by their weights. One of them
     is 0, all of them 1."""
@@ -325,6 +338,8 @@ def score(song, artist, services, cfg, *, counts=(1.0,), listened=(), vouching=f
     near = max(near, heard)  # sounding alike doesn't need a related artist
     song.parts = {k: round(x, 2) for k, (x, _) in signals.items()} | {"near": round(near, 2)}
     song.score = near * (0.05 + 0.95 * fits) * (1 - cfg.avoid_repeats / 100 if song.recent else 1)
+    if artist.recent and not song.recent and artist.far > 0:  # not the starting artist
+        song.score *= 1 - cfg.avoid_artists / 100
     # with one starting song and no helper, all that the services said is about that one
     linked = vouching & {*song.after, *artist.starts} or (not artist.starts and (artist.places or fits_said))
     if styled:  # what's only near the starting song may be its other side; its artist's songs too
@@ -347,10 +362,15 @@ def luck(seed, key):
     return random.Random(f"{seed}|{key[0]}|{key[1]}").random()
 
 
+def said(song):
+    """Did a service speak of this song? Else it's only here because it's in the library."""
+    return bool(song.named or song.echoes) or song.known is not None
+
+
 def draw(songs, homes, cfg, seed, kept=None):
     """The songs, best first with some luck, within the limits per artist and the quota of
     new ones. kept: {artist: how many of their songs the playlist has already}, which count.
-    Returns (songs, note)."""
+    Songs that nobody named are only for the old favourites. Returns (songs, note)."""
     kept = kept or {}
     spread, scored = cfg.randomness / 100, []
     for key, s in songs.items():
@@ -383,6 +403,15 @@ def draw(songs, homes, cfg, seed, kept=None):
         return got
 
     note = None
+    if cfg.old_favourites:
+        wanted_old = round(want * cfg.old_favourites / 100)
+        got_old = take([x for x in scored if x[1].old], wanted_old)
+        if got_old < wanted_old:
+            note = f"only {got_old} old favourites fit".replace("only 0", "no")
+        want -= got_old
+    looked = cfg.new is not None
+    scored = [x for x in scored if looked or said(x[1])]
+    before_these = len(taken)
     if cfg.new is None:
         take(scored, want)
     else:
@@ -393,12 +422,15 @@ def draw(songs, homes, cfg, seed, kept=None):
             # nothing that doesn't fit is added, but between the ends either kind will do
             more = take(fresh if got_ours < want - new else ours, want - got_new - got_ours)
             if more:
-                note = f"only {got_ours if got_ours < want - new else got_new} " + (
-                    "owned" if got_ours < want - new else "new"
+                first = f"{note}; " if note else ""
+                note = (
+                    first
+                    + f"only {got_ours if got_ours < want - new else got_new} "
+                    + ("owned" if got_ours < want - new else "new")
                 )
                 note += " songs fit, so there are more of the other kind"
                 note = note.replace("only 0 ", "no ", 1)
-    if len(taken) < want:
+    if len(taken) - before_these < want:
         short = (
             f"{len(taken) + len(homes) + sum(kept.values())} of {cfg.length} songs: nothing else fits these settings"
         )
@@ -461,7 +493,9 @@ def why(song, artist, homes, titles=()):
         out.append(
             "one of their best known" if song.known > 0.8 else "well known" if song.known > 0.4 else "lesser known"
         )
-    if "taste" in song.parts and song.parts["taste"] > 0.6:
+    if song.old and song.parts.get("old"):
+        out.append("an old favourite of yours")
+    elif "taste" in song.parts and song.parts["taste"] > 0.6:
         out.append("you like it")
     return "; ".join(out)
 
@@ -639,6 +673,17 @@ class Prepared:
         return {artist_key(start.artist) for start in self.starts}
 
     @property
+    def origin(self):
+        """The songs it was made from."""
+        return self.starts
+
+    def reason(self, song):
+        return why(song, self.artists[song.by], self.homes, self.titles)
+
+    def play(self, settings, seed, kept=None):
+        return play(self, settings, seed, kept)
+
+    @property
     def titles(self):
         return [start.title for start in self.starts + self.helpers]
 
@@ -656,6 +701,11 @@ class Prepared:
     @property
     def weights(self):
         return [1.0] * len(self.starts) + [self.helping] * len(self.helpers)
+
+
+def looks_at_library(settings):
+    """Does it matter for these settings what's owned?"""
+    return settings.new is not None or settings.old_favourites > 0
 
 
 class Radio:
@@ -777,15 +827,19 @@ class Radio:
             raise ValueError("no service has anything to go on: " + "; ".join(notes))
         artists, songs = join(pools, len(starts))
         try:
-            library(self.server, artists, songs, starts, add=settings.new is not None)
+            library(self.server, artists, songs, starts, add=looks_at_library(settings))
         except Exception as e:  # noqa: BLE001
-            if settings.new is not None:
+            if looks_at_library(settings):
                 raise
             notes.append(f"the library couldn't be read, so owned songs aren't marked ({type(e).__name__})")
         add_heard(artists, songs, heard, starts, add=owned_too)
         lately = self.state.memory.offered_since(self.user.name, self.now() - RECENT_S)
         for s in songs.values():
             s.recent = any((who, title_key(s.title)) in lately for who in credited(s.artist) | {s.by})
+            s.old = old_favourite(s.owned, self.now())
+        met = {who for who, _ in lately}
+        for key, a in artists.items():
+            a.recent = key in met
         clock.lap("library")
         each = [some for _, some, _ in pools]
         ids = [f[1] for f in found]
@@ -814,12 +868,13 @@ def play(p, settings, seed, kept=None):
     usable = {}
     for key, s in p.songs.items():
         a = p.artists[s.by]
-        said = s.named or s.echoes or s.known is not None  # by a service, and not only in the library
+        wanted = said(s) or settings.new is not None or (s.old and settings.old_favourites)
         fits = a.fit > 0 or s.by in homes or (s.heard and settings.weight_sound)
-        if fits and (said or settings.new is not None):
+        if fits and wanted:
             score(
                 s, a, p.services, settings, counts=p.weights, listened=p.listened, vouching=p.vouching, styled=p.styled
             )
+            s.parts["old"] = int(s.old and settings.old_favourites > 0)
             usable[key] = s
     chosen, note = draw(usable, homes, settings, seed, kept)
     return arrange(chosen, p.artists), [note] if note else []

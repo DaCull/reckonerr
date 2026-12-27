@@ -66,6 +66,13 @@ ALTER TABLE radios ADD COLUMN retry_at REAL;
 ALTER TABLE radios ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE radios ADD COLUMN said TEXT;
 """,
+    9: """
+-- artists a listener doesn't want radios to suggest
+CREATE TABLE hidden_artists (
+    user TEXT NOT NULL, artist TEXT NOT NULL, name TEXT NOT NULL, at REAL NOT NULL,
+    PRIMARY KEY (user, artist)
+);
+""",
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -335,6 +342,17 @@ class State:
 
     def renewal_said(self, user, source_key, said):
         self._exec("UPDATE radios SET said = ? WHERE user = ? AND source_key = ?", (said, user, source_key))
+
+    def hidden_artists(self, user):
+        """{artist's key: name} of those a listener doesn't want suggested, by name."""
+        rows = self.all("SELECT artist, name FROM hidden_artists WHERE user = ? ORDER BY name COLLATE NOCASE", (user,))
+        return {r["artist"]: r["name"] for r in rows}
+
+    def hide_artist(self, user, artist, name, now):
+        self._exec("INSERT OR REPLACE INTO hidden_artists VALUES (?, ?, ?, ?)", (user, artist, name, now))
+
+    def show_artist(self, user, artist):
+        self._exec("DELETE FROM hidden_artists WHERE user = ? AND artist = ?", (user, artist))
 
     def radio_defaults(self, user):
         r = self._one("SELECT settings FROM radio_defaults WHERE user = ?", (user,))

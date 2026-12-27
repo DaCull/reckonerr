@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import random
 import re
 import shutil
 import threading
@@ -18,7 +19,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, fetching, gather, previews, radio, renew, report, servers, station, subscriptions, web
+from . import __version__, fetching, gather, mix, previews, radio, renew, report, servers, station, subscriptions, web
 from .delivery import ServerPlaylist
 from .follow import Follower
 from .keys import Keys
@@ -119,7 +120,8 @@ class Api:
         r = self.state.radio(*which)
         if not r:
             return None
-        others = max(0, songs - len(r["recipe"]["starts"]))
+        inside = 0 if r["recipe"].get("listening") else len(r["recipe"]["starts"])
+        others = max(0, songs - inside)
         try:
             due = renew.next_run(self.cfg, r)
         except ValueError:  # an older version's word for it, say
@@ -341,7 +343,55 @@ class Api:
             seed=seed,
             left_out=left,
             playlist=key,
+            listening=body.get("listening") is True,
         )
+
+    def picks(self, who, body):
+        """Songs to start from, out of what they've been playing. not: earlier ones."""
+        user, before = self._one(who), body.get("not") or []
+        if not isinstance(before, list) or not all(
+            isinstance(s, dict) and isinstance(s.get("artist"), str) and isinstance(s.get("title"), str) for s in before
+        ):
+            raise Refused(400, "not must be a list of songs, each with an artist and a title")
+        found = mix.picks(
+            self.server_for(user),
+            self.state,
+            user,
+            now=self.now,
+            seed=random.randrange(10**6),
+            before=[(s["artist"], s["title"]) for s in before[:100]],
+        )
+        return {"songs": [{"artist": a, "title": t} for a, t in found]}
+
+    def hidden(self, who):
+        """The artists this listener doesn't want suggested."""
+        return {"artists": list(self.state.hidden_artists(self._one(who).name).values())}
+
+    def hide(self, who, body):
+        user, artist, hide = self._one(who), body.get("artist"), body.get("hidden", True)
+        if not isinstance(artist, str) or not 0 < len(artist.strip()) <= MAX_TEXT or not isinstance(hide, bool):
+            raise Refused(400, "it takes an artist, and hidden: true or false")
+        name = gather.first_credited(artist.strip())
+        key = gather.artist_key(name)
+        if hide:
+            self.state.hide_artist(user.name, key, name, self.now())
+        else:
+            self.state.show_artist(user.name, key)
+        return self.hidden(who)
+
+    def copy(self, who, pid, name):
+        """The playlist as it is now, as an ordinary one in the music app that nothing
+        changes any more."""
+        p = self._find(who, pid)
+        if not isinstance(name, str) or not 0 < len(name.strip()) <= MAX_TEXT:
+            raise Refused(400, "the copy needs a name")
+        server = self.server_for(self.cfg.user(p["user"]))
+        songs = server.playlist_songs(p["playlist_id"])
+        if not songs:
+            raise Refused(409, "there are no songs in it to copy")
+        name = " ".join(name.split())
+        server.create(name, songs)
+        return {"name": name, "songs": len(songs)}
 
     def save(self, who, body):
         """Make a preview a playlist: at once with the songs that are there; the others are
@@ -574,6 +624,13 @@ def answer(api, rec, method, path, query, *, body=None):
                 raise Refused(429, "it's still busy with your other radios: try again in a moment") from None
             except ValueError as e:  # a setting that can't be, or nothing to go on
                 raise Refused(400, str(e)) from None
+        if path == "/api/v1/radio/picks":
+            try:
+                return 200, api.picks(who, body)
+            except ValueError as e:  # nothing played yet
+                raise Refused(409, str(e)) from None
+        if path == "/api/v1/hidden-artists":
+            return 200, api.hide(who, body)
         if path == "/api/v1/radio/save":
             return 202, api.save(who, body)
         if path == "/api/v1/radio/settings":
@@ -581,13 +638,17 @@ def answer(api, rec, method, path, query, *, body=None):
                 return 200, api.set_radio_defaults(who, body)
             except ValueError as e:
                 raise Refused(400, str(e)) from None
-        if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|renewal|renew|delete)", path):
+        if m := re.fullmatch(
+            r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|renewal|renew|copy|delete)", path
+        ):
             if m.group(2) == "keep-added":
                 return 200, api.keep_added(who, m.group(1), body.get("keep"))
             if m.group(2) == "restore":
                 return 200, api.restore(who, m.group(1), body.get("id"))
             if m.group(2) == "renewal":
                 return 200, api.set_renewal(who, m.group(1), body)
+            if m.group(2) == "copy":
+                return 201, api.copy(who, m.group(1), body.get("name"))
             if m.group(2) == "renew":
                 return 202, api.renew(who, m.group(1))
             if m.group(2) == "more":
@@ -618,6 +679,8 @@ def answer(api, rec, method, path, query, *, body=None):
         return 200, api.search(who, query.get("q"))
     if path == "/api/v1/radio/settings":
         return 200, api.radio_settings(who)
+    if path == "/api/v1/hidden-artists":
+        return 200, api.hidden(who)
     for name in ("playlists", "subscriptions", "limits", "reviews"):
         if path == f"/api/v1/{name}":
             return 200, getattr(api, name)(who)

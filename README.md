@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.22, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
+Status: v0.23, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
 a schedule, and **radio**, playlists grown from a song that can renew themselves.
 
 ## Written mostly by AI: human review wanted
@@ -231,6 +231,18 @@ reckonerr radio "Scott Joplin - Maple Leaf Rag" --seed 123 --save            # t
 reckonerr radio "Scott Joplin - Maple Leaf Rag" --save "Sunday Ragtime"      # with a name of its own
 ```
 
+**It can also start from what you've been playing**: `reckonerr radio --from-listening`, or "Use
+what I've been playing" on the web page. It picks up to four songs you played in the last month
+(starred, often played and recent ones are likelier), by different artists, and gives each an
+equal share of the playlist. They aren't in it themselves. If it renews itself, it starts from
+what you're playing by then, so it follows you around. Songs you don't own are downloaded as in
+any radio; `--new local` keeps it to your library.
+
+**An artist you'd rather not hear** is one click on the web page, or `reckonerr hide "Example Band"`
+(`--undo` lets them back in, no name lists them). None of your radios suggests them any more, also
+not as a guest, and their songs leave a radio's playlist when it next renews. It's only for you,
+and it deletes nothing.
+
 **Saving** makes the playlist from the songs that are there and asks trawlerr for the others,
 as an import does: unsure ones wait for your review, and `reckonerr import refresh <plan>` adds
 what arrives later. It's held to the [download limit](#download-limit), unless you add
@@ -321,6 +333,8 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `weight_familiarity` | 40 | how much `familiarity` matters |
 | `weight_taste` | 60 | your own ratings, stars and plays (not with `new = "ignore"`) |
 | `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |
+| `avoid_artists` | 0 | also holds back other songs by the artists of those, so that artists take turns; 100: none of them. The starting artist doesn't count |
+| `old_favourites` | 0 | the share of songs that you own and like (starred, rated 4 or 5, or played three times) but haven't played for a month, as far as they fit |
 | `listenbrainz_songs` | 0 | 1: also ask ListenBrainz for each artist's songs, not only which artists go together: a request per artist, so it takes much longer and changes little. Always done if Deezer is off |
 | `weight_deezer`, `weight_youtube`, `weight_listenbrainz` | 100 | how much each service counts; 0: it isn't asked |
 
@@ -342,7 +356,8 @@ is right and doesn't keep it. An account that isn't in `[[users]]` can't get in.
 - **Saving** makes the playlist at once with the songs you have. The others are fetched in the
   background, within the download limit, and join as they arrive, also after a restart.
 - **Playlists**: what's in each one and why, what's on its way, what you took out, and for a
-  radio, when it renews itself and how many of its songs change.
+  radio, when it renews itself and how many of its songs change. "Keep a copy" makes an
+  ordinary playlist of the songs that are there now, which reckonerr leaves alone.
 - **Activity**: downloads used, what was made, and songs trawlerr isn't sure of, which you can
   answer there.
 
@@ -381,7 +396,10 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | `GET /limits` | automatic downloads used, and the limit |
 | `GET /search?q=` | songs to start from: the library's own, then Deezer's |
 | `GET /radio/settings`, `POST /radio/settings` | the radio's knobs for this listener; their own defaults |
-| `POST /radio/preview` | `{"start": [{"artist", "title"}], "style", "settings", "seed", "left_out"}`: what it would play |
+| `POST /radio/preview` | `{"start": [{"artist", "title"}], "style", "settings", "seed", "left_out", "listening"}`: what it would play; `"listening": true` gives each song a share of its own |
+| `POST /radio/picks` | `{"not": [songs]}`: songs to start from, out of what they've been playing |
+| `GET /hidden-artists`, `POST /hidden-artists` | the artists they don't want suggested; `{"artist", "hidden": true or false}` |
+| `POST /playlists/<id>/copy` | `{"name"}`: an ordinary playlist of the songs that are there now |
 | `POST /radio/save` | `{"preview": <its id>, "name", "replace", "every", "change"}`: make it a playlist, without waiting for the downloads |
 | `POST /playlists/<id>/renewal`, `/renew` | `{"every": "daily", "weekly", "14d" ... or null, "change": songs, or null for the usual share}`: when a radio renews itself; renew it now, without waiting for it |
 | `POST /playlists/<id>/keep-added`, `/restore`, `/more`, `/delete` | keep songs they add; let one back in; ask again for what wasn't found; delete it |
