@@ -1,5 +1,12 @@
 # What's new in reckonerr
 
+## 0.25.0 (2026-12-27)
+
+- A radio can keep to certain years and genres, or stay away from a genre (`--years`,
+  `--genres`; More settings on the web page).
+
+The database gets a new layout; the one before is kept beside it as `.before-layout-11`.
+
 ## 0.24.0 (2026-12-27)
 
 - Songs trawlerr isn't sure of can be taken without asking you: for everything, only for

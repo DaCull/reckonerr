@@ -13,7 +13,7 @@ import secrets
 import threading
 import time
 
-from . import mix, radio, station
+from . import facts, mix, radio, station
 from .gather import artist_key, credited, title_key
 
 KEEP_S, KEEP = 3600, 12  # gathered radios, and previews that can still be saved
@@ -57,7 +57,7 @@ class Previews:
     def _prepared(self, user, starts, style, settings, listening):
         far, looks = settings.distance >= radio.FAR, radio.looks_at_library(settings)
         knobs = [getattr(settings, k) for k in GATHERING]
-        key = json.dumps([user.name, starts, style.casefold(), far, looks, knobs, listening])
+        key = json.dumps([user.name, starts, style.casefold(), far, looks, knobs, listening, facts.limited(settings)])
         with self.lock:
             for k in [k for k, e in self.gathered.items() if self.now() - e[2] > KEEP_S]:
                 del self.gathered[k]

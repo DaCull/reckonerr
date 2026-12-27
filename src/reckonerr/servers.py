@@ -49,7 +49,7 @@ class MusicServer:
     def playlist_entries(self, playlist_id):
         """The songs in a playlist, in order: server_song_id, artist, title, length, mbid,
         and for this user plays, rating (0: none), starred (None: the server can't say) and
-        played (when they last played it, or None)."""
+        played (when they last played it, or None); year and genres, as far as it knows them."""
         raise NotImplementedError
 
     def songs_by(self, artist):
@@ -190,6 +190,9 @@ class Navidrome(MusicServer):
             "rating": s.get("userRating") or 0,
             "starred": int(bool(s.get("starred"))),
             "played": timestamp(s.get("played")),
+            "year": s.get("year") or None,
+            "genres": [g["name"] for g in s.get("genres") or [] if g.get("name")]
+            or ([s["genre"]] if s.get("genre") else []),
         }
 
     def played_lately(self):

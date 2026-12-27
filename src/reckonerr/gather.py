@@ -26,7 +26,12 @@ from .util import http_json, norm
 
 DEEZER = "https://api.deezer.com"
 MUSICBRAINZ = "https://musicbrainz.org/ws/2"
-PAUSE_S = {"musicbrainz.org": 1.2, "api.listenbrainz.org": 0.4, "api.deezer.com": 0.12}
+PAUSE_S = {
+    "labs.api.listenbrainz.org": 0.4,
+    "musicbrainz.org": 1.2,
+    "api.listenbrainz.org": 0.4,
+    "api.deezer.com": 0.12,
+}
 RELATED, KNOWN, SECOND = 20, 25, 5  # related artists; best known songs of each; how many are followed on
 FOLLOWED = 8  # how many of the songs played after the starting one are followed on
 BROKEN = 3  # this many failures of a service in a row, and it's left alone

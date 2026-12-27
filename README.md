@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.24, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
+Status: v0.25, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
 a schedule, and **radio**, playlists grown from a song that can renew themselves.
 
 ## Written mostly by AI: human review wanted
@@ -257,6 +257,15 @@ any radio; `--new local` keeps it to your library.
 not as a guest, and their songs leave a radio's playlist when it next renews. It's only for you,
 and it deletes nothing.
 
+**Limits on the year and the genre**: `--years 1975-1985` (also `1975-` or `-1985`) and
+`--genres "punk, new wave"`; with a minus a genre is left out (`--genres=-metal`). On the web page
+they're under More settings. The starting songs don't have to fit. The years and genres are
+MusicBrainz's, by way of ListenBrainz, and your library's own tags for songs you have. "punk" also
+covers "post-punk" and "punk rock". A reissue counts as from the earliest year that's known. A song
+nobody knows the year of is left out if you ask for years, and likewise for genres, so expect fewer
+songs by little known artists. The first time takes a few seconds longer; the answers are kept for
+half a year. If a list comes out short, let it wander further (`distance`).
+
 **Saving** makes the playlist from the songs that are there and asks trawlerr for the others,
 as an import does: unsure ones wait for your review, and `reckonerr import refresh <plan>` adds
 what arrives later. It's held to the [download limit](#download-limit), unless you add
@@ -349,6 +358,8 @@ Every balance is a knob, from 0 to 100 unless it says otherwise. Set them for on
 | `avoid_repeats` | 50 | holds back songs offered to you in the last 30 days |
 | `avoid_artists` | 0 | also holds back other songs by the artists of those, so that artists take turns; 100: none of them. The starting artist doesn't count |
 | `old_favourites` | 0 | the share of songs that you own and like (starred, rated 4 or 5, or played three times) but haven't played for a month, as far as they fit |
+| `from_year`, `to_year` | 0 | only songs that came out in these years; 0: any |
+| `genres` | none | only these genres, or with a minus: not these |
 | `listenbrainz_songs` | 0 | 1: also ask ListenBrainz for each artist's songs, not only which artists go together: a request per artist, so it takes much longer and changes little. Always done if Deezer is off |
 | `weight_deezer`, `weight_youtube`, `weight_listenbrainz` | 100 | how much each service counts; 0: it isn't asked |
 

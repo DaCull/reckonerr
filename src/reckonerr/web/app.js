@@ -365,19 +365,29 @@ async function pageRadio() {
       oninput: () => { out.textContent = input.value; R.set[name] = Number(input.value); changed(); } });
     return h("div", { class: ends ? "knob" : "knob less" }, h("div", { class: "t" }, label, out), input, ends ? h("div", { class: "e" }, h("span", {}, ends[0]), h("span", {}, ends[1])) : null);
   }
+  function timeAndGenre() {
+    const box = (name, label) => {
+      const input = h("input", { class: "in", type: "number", min: 1860, max: 2100, inputmode: "numeric", placeholder: "any", value: knob(name) || "", width: "76px", "aria-label": label,
+        onchange: () => { if (!input.checkValidity()) return void input.reportValidity(); R.set[name] = Number(input.value) || 0; changed(); } });
+      return input;
+    };
+    const genres = h("input", { class: "in", value: R.set.genres ?? defaults.settings.genres ?? "", placeholder: "punk, new wave, -metal", maxlength: 200, onchange: () => { R.set.genres = genres.value.trim(); changed(); } });
+    return [h("div", { class: "row" }, h("span", { class: "strong grow" }, "Came out"), box("from_year", "From this year"), "to", box("to_year", "To this year")),
+      h("label", { class: "field" }, "Genres (with a minus: not that one)", genres)];
+  }
   function controls() {
     const now = knob("new"), $modes = h("div", { class: "modes" }, MODES.map(([v, label]) => h("button", {
       type: "button", "aria-pressed": String(v === now),
       onclick: () => { R.set.new = v; for (const [i, b] of [...$modes.children].entries()) b.setAttribute("aria-pressed", String(MODES[i][0] === v)); changed(); },
     }, label)));
-    const $more = h("div", { class: "more", hidden: !R.more }, KNOBS.map(([name, label, low, high]) => slider(name, label, null, low, high)),
+    const $more = h("div", { class: "more", hidden: !R.more }, timeAndGenre(), KNOBS.map(([name, label, low, high]) => slider(name, label, null, low, high)),
       h("div", { class: "row" },
         h("button", { class: "btn", onclick: () => { R.set = {}; controls(); changed(); } }, "Back to my defaults"),
         h("button", { class: "btn", onclick: async () => {
           try {
             const all = Object.fromEntries(["new", "distance", "familiarity", "length", ...KNOBS.map((k) => k[0])].map((n) => [n, knob(n)]));
             defaults = await api("/radio/settings", { settings: all });
-            R.set = {};
+            R.set = Object.fromEntries(["from_year", "to_year", "genres"].filter((n) => n in R.set).map((n) => [n, R.set[n]])); // those are for this radio
             toast("New radios start with these settings now");
           } catch (e) { complain(e); }
         } }, "Make these my defaults")));

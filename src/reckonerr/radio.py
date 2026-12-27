@@ -17,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import __version__, sound, tools
+from . import __version__, facts, sound, tools
 from .gather import EXTRA, NotFound, artist_key, credited, first_credited, title_key
 from .servers import SOUND
 from .sources import Entry
@@ -64,6 +64,9 @@ class Settings:
     avoid_repeats: int = 50  # songs offered to you in the last 30 days
     avoid_artists: int = 0  # and other songs by the artists of those
     old_favourites: int = 0  # the share of songs that you own and like, but haven't played for a month
+    from_year: int = 0  # only songs that came out from this year on; 0: any
+    to_year: int = 0  # and until this one
+    genres: str = ""  # only these, "punk, new wave"; with a minus: not these, "-metal"
     weight_deezer: int = 100
     weight_youtube: int = 100
     weight_listenbrainz: int = 100
@@ -71,7 +74,7 @@ class Settings:
 
 
 LIMITS = {"length": (1, 500), "per_artist": (1, 500), "per_start_artist": (1, 500), "sound_starts": (0, 4),
-          "listenbrainz_songs": (0, 1)}  # fmt: skip
+          "listenbrainz_songs": (0, 1), "from_year": (0, 2100), "to_year": (0, 2100)}  # fmt: skip
 HELP = {"new": "local (0), mixed (50), new (100), ignore, or 0-100"}
 
 
@@ -82,6 +85,10 @@ def setting(name, value):
         raise ValueError(f"no radio setting {name!r} (there are: {known})")
     if name == "new" and isinstance(value, str) and value.strip().lower() in NEW:
         return NEW[value.strip().lower()]
+    if name == "genres":
+        if not isinstance(value, str) or len(value) > 200:
+            raise ValueError(f'radio genres: words like "punk, new wave, -metal" (not {value!r})')
+        return " ".join(value.split())
     if isinstance(value, str) and re.fullmatch(r"\s*[0-9]{1,6}\s*", value) and value.isascii():
         value = int(value)
     low, high = LIMITS.get(name, (0, 100))
@@ -107,6 +114,8 @@ class Song:
     owned: dict | None = None  # the music server's entry
     recent: bool = False
     old: bool = False  # an old favourite
+    year: int | None = None  # only known if the radio has limits (facts.py)
+    genres: list = field(default_factory=list)
     score: float = 0.0
     parts: dict = field(default_factory=dict)
 
@@ -841,6 +850,9 @@ class Radio:
         for key, a in artists.items():
             a.recent = key in met
         clock.lap("library")
+        if facts.limited(settings):
+            notes += facts.learn(self.cfg, self.state, self.user, songs, now=self.now)
+            clock.lap("years and genres")
         each = [some for _, some, _ in pools]
         ids = [f[1] for f in found]
         counts = 1.0 if style and heard else HELPER
@@ -865,11 +877,14 @@ def play(p, settings, seed, kept=None):
     as draw has it."""
     homes = p.homes
     rank_all(p, settings)
-    usable = {}
+    usable, limits, unknown = {}, facts.limited(settings), 0
     for key, s in p.songs.items():
         a = p.artists[s.by]
         wanted = said(s) or settings.new is not None or (s.old and settings.old_favourites)
         fits = a.fit > 0 or s.by in homes or (s.heard and settings.weight_sound)
+        if fits and wanted and limits:
+            fits, too_little = facts.fits(s, settings)
+            unknown += too_little
         if fits and wanted:
             score(
                 s, a, p.services, settings, counts=p.weights, listened=p.listened, vouching=p.vouching, styled=p.styled
@@ -877,4 +892,10 @@ def play(p, settings, seed, kept=None):
             s.parts["old"] = int(s.old and settings.old_favourites > 0)
             usable[key] = s
     chosen, note = draw(usable, homes, settings, seed, kept)
-    return arrange(chosen, p.artists), [note] if note else []
+    notes = [note] if note else []
+    if unknown and len(chosen) + len(homes) + sum((kept or {}).values()) < settings.length:
+        what = " or ".join(
+            [*(["year"] if settings.from_year or settings.to_year else []), *(["genre"] if settings.genres else [])]
+        )
+        notes.append(f"{unknown} songs were left out because nobody knows their {what}")
+    return arrange(chosen, p.artists), notes

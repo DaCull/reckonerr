@@ -11,6 +11,7 @@ import itertools
 import json
 import logging
 import random
+import re
 import signal
 import sqlite3
 import sys
@@ -516,6 +517,13 @@ def cmd_keys(ctx, args):
 def _radio_settings(ctx, args):
     settings = dataclasses.replace(ctx.cfg.radio)
     given = [(k, getattr(args, k)) for k in ("new", "distance", "length") if getattr(args, k) is not None]
+    if args.years:
+        years = re.fullmatch(r"\s*(\d{4})?\s*(-?)\s*(\d{4})?\s*", args.years)
+        if not years or not (years[1] or years[3]) or (years[1] and years[3] and not years[2]):
+            raise ValueError("--years takes 1975-1985, 1975-, -1985 or one year")
+        given += [("from_year", years[1] or 0), ("to_year", years[3] or (0 if years[2] else years[1]))]
+    if args.genres is not None:
+        given.append(("genres", args.genres))
     for text in args.set or []:
         name, eq, value = text.partition("=")
         if not eq:
@@ -857,6 +865,8 @@ def main(argv=None):
     p.add_argument("--new", help="local, mixed, new, ignore (default), or the share of new songs, 0-100")
     p.add_argument("--distance", help="how far from the starting artist, 0-100 (default 10)")
     p.add_argument("--length", help="how many songs (default 25)")
+    p.add_argument("--years", help="only songs that came out then: 1975-1985, 1975-, -1985")
+    p.add_argument("--genres", help='only these genres: "punk, new wave"; not these: "-metal" (--genres=-metal)')
     p.add_argument("--set", action="append", metavar="NAME=VALUE", help="any other knob; see the README")
     p.add_argument("--compare", metavar="NAME=A,B,C", help="one preview for each value of a knob, with the same luck")
     p.add_argument("--artists", type=int, metavar="N", help="also show the N closest artists and their scores")

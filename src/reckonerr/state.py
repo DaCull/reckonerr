@@ -78,6 +78,10 @@ CREATE TABLE hidden_artists (
 ALTER TABLE playlists ADD COLUMN unsure TEXT;
 CREATE TABLE unsure_choices (user TEXT PRIMARY KEY, choice TEXT NOT NULL);
 """,
+    11: """
+-- when songs came out and their genres (facts.py), by artist and title
+CREATE TABLE facts (song TEXT PRIMARY KEY, year INTEGER, genres TEXT NOT NULL, at REAL NOT NULL);
+""",
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -413,6 +417,21 @@ class State:
             "INSERT OR REPLACE INTO gathered (seed, service, depth, at, answer) VALUES (?, ?, ?, ?, ?)",
             (seed, service, depth, now, json.dumps(answer)),
         )
+
+    # -- years and genres --------------------------------------------------------
+    def facts(self, songs, since, unknown_since):
+        """{song: (year, [genres])} of these, if that was found out since then; what's older is
+        deleted. unknown_since: the same for songs nobody knew."""
+        with self.write() as c:
+            c.execute("DELETE FROM facts WHERE at < ? OR (at < ? AND year IS NULL AND genres = '[]')",
+                      (since, unknown_since))  # fmt: skip
+            rows = c.execute("SELECT song, year, genres FROM facts").fetchall()
+        return {r["song"]: (r["year"], json.loads(r["genres"])) for r in rows if r["song"] in songs}
+
+    def keep_facts(self, found, now):
+        with self.write() as c:
+            rows = [(song, year, json.dumps(genres), now) for song, (year, genres) in found.items()]
+            c.executemany("INSERT OR REPLACE INTO facts VALUES (?, ?, ?, ?)", rows)
 
     # -- the download limit ----------------------------------------------------
     def take_downloads(self, user, source_key, tool, plan_id, rows, *, per_run, per_day, now, window_s):

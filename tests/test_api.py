@@ -296,7 +296,7 @@ def test_keys_from_the_version_before(tmp_path):
     state.conn.executescript(
         "ALTER TABLE api_keys DROP COLUMN people; ALTER TABLE api_keys DROP COLUMN manage; DROP TABLE gathered;"
         "DROP TABLE web_sessions; DROP TABLE radios; DROP TABLE radio_defaults; DROP TABLE hidden_artists;"
-        "DROP TABLE unsure_choices; ALTER TABLE playlists DROP COLUMN unsure;"
+        "DROP TABLE facts; DROP TABLE unsure_choices; ALTER TABLE playlists DROP COLUMN unsure;"
         "INSERT INTO api_keys (id, name, user, hash, created) "
         "VALUES ('1', 'mine', 'me', 'a', 1), ('2', 'all', NULL, 'b', 2);"
         "PRAGMA user_version = 5;"
