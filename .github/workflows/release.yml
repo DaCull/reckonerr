@@ -1,5 +1,9 @@
 # A tag such as v1.2.3 becomes a release: tested, then built for x86-64 and ARM, and published
 # as ghcr.io/dacull/reckonerr. What's new comes from CHANGELOG.md.
+#
+# To release: bump the version, add it to CHANGELOG.md, and once main is green make a release
+# on GitHub with the new tag, marked as a pre-release. This fills in the rest, and takes the
+# mark off when the images are up.
 name: release
 on:
   push:
@@ -59,4 +63,7 @@ jobs:
             grep -qx "reckonerr $VERSION" said.txt
           done
           docker buildx imagetools create -t "$IMAGE:$MINOR" -t "$IMAGE:latest" "$IMAGE:$VERSION"
-      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "reckonerr $VERSION" --notes-file notes.md
+      - name: The release's page, made here if it wasn't on the website
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --notes ""
+          gh release edit "$GITHUB_REF_NAME" --title "reckonerr $VERSION" --notes-file notes.md --prerelease=false --latest
