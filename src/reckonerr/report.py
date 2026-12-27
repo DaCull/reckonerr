@@ -91,8 +91,13 @@ def _services(cfg, trawlerr, server_for):
         except Exception as e:  # noqa: BLE001 - that's what's being asked
             return f"{name}: failed ({gist(e)})"
 
-    out = [tried("trawlerr", lambda: f"ok, {re.sub(r'[^0-9.]', '', str(trawlerr.health().get('version')))}")]
-    out += [tried(f"Navidrome, user {i}", lambda u=u: server_for(u).ping() or "ok") for i, u in enumerate(cfg.users, 1)]
+    def version(said, key):
+        number = re.match(r"[0-9.]+", str((said or {}).get(key)))
+        return "ok" + (f", {number.group()}" if number else "")
+
+    out = [tried("trawlerr", lambda: version(trawlerr.health(), "version"))]
+    for i, u in enumerate(cfg.users, 1):
+        out.append(tried(f"Navidrome, user {i}", lambda u=u: version(server_for(u).ping(), "serverVersion")))
     out.append(f"AudioMuse-AI: {'set up' if cfg.audiomuse.url else 'not set up'}")
     return out
 

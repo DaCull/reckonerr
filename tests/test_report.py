@@ -16,7 +16,7 @@ def test_the_report_holds_nothing_private(site):  # noqa: F811
     cfg.users[0].listenbrainz_user = "someone-there"
     saved(site, name="Hidden Name", every="weekly")
     site.state.renewal_said("me", "radio:hidden name", "HTTP 500 for http://10.9.8.7:1: Hidden Name")
-    site.homes["me"].ping = lambda: None
+    site.homes["me"].ping = lambda: {"serverVersion": "0.66.0 (Hidden)", "type": "Quiet"}
     site.homes["other"].ping = lambda: (_ for _ in ()).throw(OSError("Connection refused by 10.9.8.7"))
     site.trawlerr.health = lambda: {"version": "0.19.0"}
     site.api.recent_log = report.RecentLog()
@@ -32,7 +32,7 @@ def test_the_report_holds_nothing_private(site):  # noqa: F811
     text = out["text"]
     private = [ARTIST, TITLE, "Song 0", "Hidden", "Quiet", "10.9.8.7", "example.org", "key-0", "someone", "Artist 0"]
     assert status == 200 and [x for x in private if x.lower() in text.lower()] == []
-    for said in ("trawlerr: ok, 0.19.0", "Navidrome, user 1: ok",
+    for said in ("trawlerr: ok, 0.19.0", "Navidrome, user 1: ok, 0.66.0\n",
                  "Navidrome, user 2: failed (OSError, Connection refused)",
                  "users: 2", "subscriptions: 1", "trawlerr.url: set", "limits.downloads_per_run: 7",
                  "import.name_only: fetch", "radios: 1, of which renew themselves: 1", "a renewal failed: HTTP 500",
