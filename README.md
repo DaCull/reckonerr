@@ -6,7 +6,8 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.19, personal use. Needs trawlerr 0.5 or later (it checks). One bot so far: **import**, run by hand or on a schedule.
+Status: v0.20, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
+a schedule, and **radio**, playlists grown from a song that can renew themselves.
 
 ## Written mostly by AI: human review wanted
 
@@ -210,8 +211,26 @@ reckonerr radio "Scott Joplin - Maple Leaf Rag" --save "Sunday Ragtime"      # w
 as an import does: unsure ones wait for your review, and `reckonerr import refresh <plan>` adds
 what arrives later. It's held to the [download limit](#download-limit), unless you add
 `--no-limit`. Saving under the same name again replaces that playlist; songs you took out of
-it stay out, and others get their places. A radio saved once stays as it is: it doesn't renew
-itself yet.
+it stay out, and others get their places.
+
+**A saved radio can renew itself**, daily, weekly or every so many days: some of its songs make
+way for others that go with the same starting songs, with the same settings, and the rest stay
+where they are.
+
+```sh
+reckonerr renew                                          # the radios, and when each is next
+reckonerr renew "Sunday Ragtime" --every weekly          # daily, weekly, 14d ..., or never
+reckonerr renew "Sunday Ragtime" --change 5              # how many songs change (default: half)
+reckonerr renew "Sunday Ragtime"                         # now
+```
+
+Songs that never arrived go first, then ones you rated 1 or 2, then those that have been in it
+longest, played ones before unplayed ones. Songs you starred or rated 4 or 5 go last, and the
+starting songs always stay. What went doesn't come back at that renewal, and what you took out
+never does. New songs count towards the [download limit](#download-limit). A renewal that fails
+leaves the playlist as it was, and is tried again every hour, up to five times. Delete the
+playlist, here or in your music app, and it stops. `[renew]` in the config has the time of day
+(04:30) and the usual share.
 
 **When a song isn't typical of its artist**, one starting song isn't enough: the services
 mostly know which *artists* go together, so you get the artist's radio and not the song's.
@@ -298,7 +317,8 @@ is right and doesn't keep it. An account that isn't in `[[users]]` can't get in.
   from Deezer).
 - **Saving** makes the playlist at once with the songs you have. The others are fetched in the
   background, within the download limit, and join as they arrive, also after a restart.
-- **Playlists**: what's in each one and why, what's on its way, what you took out.
+- **Playlists**: what's in each one and why, what's on its way, what you took out, and for a
+  radio, when it renews itself and how many of its songs change.
 - **Activity**: downloads used, what was made, and songs trawlerr isn't sure of, which you can
   answer there.
 
@@ -337,7 +357,8 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | `GET /search?q=` | songs to start from: the library's own, then Deezer's |
 | `GET /radio/settings`, `POST /radio/settings` | the radio's knobs for this listener; their own defaults |
 | `POST /radio/preview` | `{"start": [{"artist", "title"}], "style", "settings", "seed", "left_out"}`: what it would play |
-| `POST /radio/save` | `{"preview": <its id>, "name", "replace"}`: make it a playlist, without waiting for the downloads |
+| `POST /radio/save` | `{"preview": <its id>, "name", "replace", "every", "change"}`: make it a playlist, without waiting for the downloads |
+| `POST /playlists/<id>/renewal`, `/renew` | `{"every": "daily", "weekly", "14d" ... or null, "change": songs, or null for the usual share}`: when a radio renews itself; renew it now, without waiting for it |
 | `POST /playlists/<id>/keep-added`, `/restore`, `/more`, `/delete` | keep songs they add; let one back in; ask again for what wasn't found; delete it |
 | `GET /reviews`, `POST /reviews/<plan>/<row>` | songs trawlerr isn't sure of; the answer to one |
 | `GET /listen/<song>`, `GET /clip?artist=&title=` | a song from the library; Deezer's clip of one |

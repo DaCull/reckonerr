@@ -17,7 +17,21 @@ import sys
 import threading
 import time
 
-from . import __version__, api, config, fetching, follow, importer, radio, servers, sound, station, subscriptions, tools
+from . import (
+    __version__,
+    api,
+    config,
+    fetching,
+    follow,
+    importer,
+    radio,
+    renew,
+    servers,
+    sound,
+    station,
+    subscriptions,
+    tools,
+)
 from .availability import mmss
 from .clients import Trawlerr
 from .delivery import ServerPlaylist, look_due
@@ -294,6 +308,10 @@ def cmd_serve(ctx, args):
                     subscriptions.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.server, stop=stop)
                 except Exception:  # noqa: BLE001 - keep serving; the next tick tries again
                     log.exception("running subscriptions failed")
+            try:
+                renew.run_due(ctx.cfg, ctx.trawlerr, ctx.state, ctx.server, stop=stop)
+            except Exception:  # noqa: BLE001 - likewise
+                log.exception("renewing radios failed")
             try:
                 look_due(ctx.cfg, ctx.state, ctx.server, stop=stop)
             except Exception:  # noqa: BLE001 - likewise
@@ -637,6 +655,38 @@ def _radio_json(run, seed):
     }  # fmt: skip
 
 
+def cmd_renew(ctx, args):
+    """Radios that renew themselves: list them, change when they do, or renew one now."""
+    user = ctx.cfg.user(args.user)
+    radios = {r["source_key"]: r for r in ctx.state.radios() if r["user"] == user.name}
+    lists = [p for p in ctx.state.playlists(user.name) if p["source_key"] in radios]
+    if not args.name:
+        for p in lists:
+            r = radios[p["source_key"]]
+            due = renew.next_run(ctx.cfg, r)
+            when = f"{r['every']}, next {time.strftime('%Y-%m-%d %H:%M', time.localtime(due))}" if due else "never"
+            print(f"{p['name']}: {when}" + (f" (last time: {r['said']})" if r["said"] else ""))
+        return print("no radios yet") if not lists else None
+    key = station.key_for(args.name)
+    if key not in {p["source_key"] for p in lists}:
+        raise ValueError(f"no radio called {args.name!r} (see reckonerr renew)")
+    if args.every or args.change:
+        every = args.every or radios[key]["every"]
+        if every == "never":
+            every = None
+        if every:
+            renew.schedule(ctx.cfg, every)
+        ctx.state.set_renewal(user.name, key, every=every, change=args.change or radios[key]["change"])
+        return print(f"{args.name}: " + (f"renews itself {every}" if every else "doesn't renew itself"))
+    print("finding songs for it", file=sys.stderr)
+    try:
+        p = renew.renew(ctx.cfg, ctx.state, ctx.trawlerr, ctx.server, (user.name, key))
+    except RuntimeError as e:
+        sys.exit(f"{args.name}: {e}")
+    print(importer.result_report(p, p["result"]))
+    return None
+
+
 def cmd_forget(ctx, args):
     """Delete what reckonerr remembers about one listener."""
     configured = args.user in {u.name for u in ctx.cfg.users}
@@ -750,6 +800,12 @@ def main(argv=None):
     p.add_argument("--manage", action="store_true", help="with --add: it may change settings too, once the API can")
     p.add_argument("--revoke", metavar="NAME")
     p.set_defaults(fn=cmd_keys)
+    p = sub.add_parser("renew", help="radios that renew themselves: list them, or renew one now")
+    p.add_argument("name", nargs="?", help="the playlist to renew now (or to change, with the options)")
+    p.add_argument("--every", help="daily, weekly, 14d ..., or never")
+    p.add_argument("--change", type=int, metavar="N", help="how many of its songs change each time")
+    p.add_argument("--user")
+    p.set_defaults(fn=cmd_renew)
     p = sub.add_parser("forget", help="delete what's remembered about one listener")
     p.add_argument("user")
     p.add_argument("--yes", action="store_true")

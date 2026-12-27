@@ -160,6 +160,19 @@ def _ask_for_rest(cfg, state, trawlerr, delivery, p):
         settle(state, p["id"], result)
 
 
+def carry_on(state, delivery, p, before, rows):
+    """Songs that were under way for the playlist's last plan stay so, without asking for
+    them again. rows: {number in p: number in before}."""
+    tracks = (before["result"] or {}).get("tracks") or {}
+    rows = {n: old for n, old in rows.items() if str(old) in tracks}
+    for r in p["rows"]:
+        if r["n"] in rows:
+            r.pop("later", None)
+    state.move_downloads(before["id"], p["id"], {old: n for n, old in rows.items()})
+    result = {**p["result"], "tracks": {str(n): tracks[str(old)] for n, old in rows.items()}}
+    importer.keep(p, result, delivery, state)
+
+
 def settle(state, plan_id, result):
     """Songs that turned out to need no download don't count towards the limit."""
     kept = {n for k in ("fetched", "coming", "waiting", "uploading") for n in result.get(k) or []}

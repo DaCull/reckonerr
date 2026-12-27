@@ -28,6 +28,15 @@ class Gone(Exception):
     """That preview isn't kept any more."""
 
 
+def settings_for(cfg, state, user, given):
+    """The config's knobs, then the listener's own, then this radio's."""
+    out = dataclasses.replace(cfg.radio)
+    for some in (state.radio_defaults(user.name), given):
+        for name, value in some.items():
+            setattr(out, name, radio.setting(name, "ignore" if name == "new" and value is None else value))
+    return out
+
+
 class Busy(Exception):
     """This listener has enough radios being gathered already."""
 
@@ -42,12 +51,7 @@ class Previews:
 
     # -- settings --------------------------------------------------------------------
     def settings(self, user, given):
-        """The config's knobs, then the listener's own, then this radio's."""
-        out = dataclasses.replace(self.cfg.radio)
-        for some in (self.state.radio_defaults(user.name), given):
-            for name, value in some.items():
-                setattr(out, name, radio.setting(name, "ignore" if name == "new" and value is None else value))
-        return out
+        return settings_for(self.cfg, self.state, user, given)
 
     # -- previews --------------------------------------------------------------------
     def _prepared(self, user, starts, style, settings):
@@ -104,7 +108,7 @@ class Previews:
             recipe = {
                 "starts": [[s.artist, s.title] for s in p.starts], "style": style, "settings": given, "seed": seed,
             }  # fmt: skip
-            src, there = station.source(mine, songs, name, f"the radio of {_said(p.starts, style)}, seed {seed}")
+            src, there = station.source(mine, songs, name, f"the radio of {said(p.starts, style)}, seed {seed}")
             keys = {n: f"{s.by}|{title_key(s.title)}" for n, s in enumerate(songs, len(p.starts) + 1)}
             asked = list(p.notes)
         made = secrets.token_hex(8)
@@ -146,7 +150,7 @@ class Previews:
         return found[1], found[2], found[3]
 
 
-def _said(starts, style):
+def said(starts, style):
     return ", ".join(f"{s.artist} - {s.title}" for s in starts) + (f" ({style})" if style else "")
 
 

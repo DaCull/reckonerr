@@ -69,6 +69,11 @@ web = true
 # familiarity = 60           # 0: lesser known songs, 100: the best known ones
 # weight_youtube = 0         # turns a service off
 
+# Radios that renew themselves. Each is turned on in its playlist's page, or with `reckonerr renew`.
+[renew]
+at = "04:30"                         # the time of day they do (local)
+change = 50                          # the share of the songs that changes each time, in percent, unless a radio has its own
+
 [state]
 database = "/config/reckonerr.db"
 keep_plans = 10                      # plans kept per user and source (the newest applied one always stays)

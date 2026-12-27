@@ -241,7 +241,7 @@ const KNOBS = [
 const MODES = [[0, "My library"], [50, "Mixed"], [100, "All new"]];
 let R = null, defaults = null, asking = null, later = null;
 
-function freshRadio() { return { starts: [], style: "", set: {}, seed: null, left: [], list: null, name: null, playlist: null, more: false }; }
+function freshRadio() { return { starts: [], style: "", set: {}, seed: null, left: [], list: null, name: null, playlist: null, every: null, more: false }; }
 function forgetRadio() { R = null; defaults = null; try { sessionStorage.removeItem("radio"); } catch { /* it only helps */ } }
 function keepRadio() { try { sessionStorage.setItem("radio", JSON.stringify({ ...R, saved: null })); } catch { /* likewise */ } }
 const knob = (name) => R.set[name] ?? defaults.settings[name] ?? 50; // whether a song is owned may not matter: then half
@@ -395,7 +395,7 @@ async function pageRadio() {
     const over = R.saved;
     save.onclick = async () => {
       save.disabled = true;
-      const go = (replace) => api("/radio/save", { preview: R.list.id, name: name.value, replace });
+      const go = (replace) => api("/radio/save", { preview: R.list.id, name: name.value, replace, every: R.every || null });
       try {
         let done;
         try { done = await go(name.value.trim() === R.playlist?.name); } catch (e) {
@@ -425,7 +425,8 @@ async function pageRadio() {
           s.server_song_id ? h("span", { class: "state here" }, "yours") : h("span", { class: "state coming" }, "new"),
           s.start ? h("span", { width: "36px" }) : h("button", { class: "ic bare", "aria-label": `Leave out ${s.title}, pick another`, title: "Leave it out, pick another", onclick: () => { R.left.push(s.key); changed(); } }, icon(ICONS.close, 14)))))),
       h("form", { class: "panel pad stack", onsubmit: (e) => { e.preventDefault(); save.click(); } },
-        h("div", { class: "row" }, h("label", { class: "field grow" }, "Playlist name", name), save),
+        h("div", { class: "row" }, h("label", { class: "field grow" }, "Playlist name", name),
+          h("label", { class: "field" }, "Renew it", renews(R.every, "Renew it", (v) => { R.every = v; keepRadio(); })), save),
         h("p", { class: "dim" }, get ? `Saving downloads ${songs(get)}.` : "You have all of these, so nothing is downloaded.",
           used?.limit ? ` You've used ${used.used} of your ${used.limit} downloads in the last 24 hours.` : "", get > room ? ` There's room for ${room} of them now.` : "")));
     save.type = "button"; // the form's own way to save, the Enter key, clicks it
@@ -438,6 +439,13 @@ async function pageRadio() {
 }
 
 // -- playlists -------------------------------------------------------------------------
+const EVERY = [["", "Never"], ["daily", "Every day"], ["weekly", "Every week"], ["14d", "Every two weeks"], ["30d", "Every 30 days"]];
+function renews(value, label, onchange) {
+  const all = EVERY.some(([v]) => v === (value || "")) ? EVERY : [...EVERY, [value, `Every ${value}`]]; // set some other way
+  const pick = h("select", { class: "in", "aria-label": label, onchange: () => onchange(pick.value || null) }, all.map(([v, text]) => h("option", { value: v }, text)));
+  pick.value = value || "";
+  return pick;
+}
 function source(p) {
   if (p.radio) return `Radio: ${p.radio.starts.map((s) => s[1]).join(", ")}${p.radio.style ? ` (${p.radio.style})` : ""}`;
   if ((p.source || "").startsWith("lb:") || (p.source || "").includes("listenbrainz.org")) return "ListenBrainz";
@@ -456,7 +464,10 @@ function progress(p) {
 }
 async function pagePlaylists() {
   const [{ playlists }, { subscriptions }] = await Promise.all([api("/playlists"), api("/subscriptions")]);
-  const every = (p) => subscriptions.find((s) => s.id === p.subscription)?.every || "never";
+  const every = (p) => {
+    const own = p.renewal?.every, listed = EVERY.find(([v]) => v === own);
+    return listed ? listed[1] : own ? `every ${own}` : subscriptions.find((s) => s.id === p.subscription)?.every || "never";
+  };
   setTimeout(() => badge(playlists));
   if (playlists.some((p) => p.coming)) again(8000, render);
   return [
@@ -465,7 +476,7 @@ async function pagePlaylists() {
       h("thead", {}, h("tr", {}, ["Playlist", "Made from", "Renews", "Songs", "Last changed"].map((t) => h("th", { scope: "col" }, t)))),
       h("tbody", {}, playlists.map((p) => h("tr", {},
         h("th", { scope: "row" }, h("a", { href: `#/playlist/${p.id}` }, p.name)), h("td", { class: "small" }, source(p)),
-        h("td", { class: "small" }, capital(every(p))), h("td", {}, progress(p)), h("td", { class: "small" }, when(p.updated)))))))
+        h("td", { class: "small" }, capital(every(p)), p.renewal?.next ? h("div", { class: "dim" }, `next ${when(p.renewal.next)}`) : null, p.renewal?.failed ? h("div", { class: "state no" }, "last time failed") : null), h("td", {}, progress(p)), h("td", { class: "small" }, when(p.updated)))))))
       : h("div", { class: "panel wait" }, h("p", {}, "No playlists yet. The first one starts with a song."), h("a", { class: "btn primary", href: "#/radio" }, "Make a radio")),
   ];
 }
@@ -479,9 +490,23 @@ async function pagePlaylist(id) {
   async function load() {
     const p = await api(`/playlists/${id}`);
     fill(box, view(p));
-    if (p.coming || p.to_review) again(6000, load);
+    if (p.coming || p.to_review || p.renewal?.running) again(p.renewal?.running ? 3000 : 6000, load);
   }
   const act = (what) => async () => { try { await what(); } catch (e) { complain(e); } };
+  function renewal(p) {
+    const r = p.renewal, set = (body) => act(async () => { await api(`/playlists/${id}/renewal`, body); await load(); })();
+    const say = (n) => (n >= r.of ? "All of them" : `${n} of ${r.of}`);
+    const out = h("output", {}, say(r.change));
+    const range = h("input", { type: "range", min: 1, max: Math.max(1, r.of), value: r.change, "aria-label": "How many songs change", "aria-valuetext": say(r.change),
+      oninput: () => { const text = say(Number(range.value)); out.textContent = text; range.setAttribute("aria-valuetext", text); }, onchange: () => set({ change: Number(range.value) }) });
+    return h("div", { class: "stack" },
+      h("div", { class: "row" }, h("span", { class: "strong" }, "Renews itself"), h("span", { class: "push" }, renews(r.every, "How often it renews itself", (v) => set({ every: v })))),
+      r.of > 1 ? h("div", { class: "knob" }, h("div", { class: "t" }, "Songs that change", out), range, h("div", { class: "e" }, h("span", {}, "one song"), h("span", {}, "all of them"))) : null,
+      h("p", { class: "dim" }, "Songs you've heard and those there the longest go first. What you starred stays longest, and the starting song always stays."),
+      h("div", { class: "row" }, h("span", { class: "dim grow" }, r.running ? "Finding new songs for it" : r.next ? `Next ${when(r.next)}` : ""),
+        h("button", { class: "btn", disabled: r.running, onclick: act(async () => { await api(`/playlists/${id}/renew`, {}); toast("Finding new songs for it. That can take a minute."); await load(); }) }, r.running ? "Renewing" : "Renew now")),
+      r.failed && !r.running ? h("p", { class: "note" }, `It couldn't be renewed last time: ${r.failed}`) : null);
+  }
   function view(p) {
     const all = [...p.songs, ...p.left_out.filter((s) => s.status !== "removed")].sort((a, b) => a.position - b.position);
     const parts = [`${p.songs.length} here`, p.coming && `${p.coming} on their way`, p.to_review && `${p.to_review} to review`, p.missing && `${p.missing} not found`, p.over_limit && `${p.over_limit} over the download limit`];
@@ -493,7 +518,7 @@ async function pagePlaylist(id) {
       h("div", { class: "head" }, h("h1", {}, p.name),
         p.radio && (p.missing || p.over_limit) && !p.coming ? h("button", { class: "btn", onclick: act(async () => { await api(`/playlists/${id}/more`, {}); toast("Asking for them again"); await load(); }) }, `Try the other ${p.missing + p.over_limit} again`) : null,
         p.radio ? h("a", { class: "btn", href: "#/radio", onclick: () => {
-          R = { ...freshRadio(), starts: p.radio.starts.map(([artist, title]) => ({ artist, title })), style: p.radio.style, set: { ...p.radio.settings }, seed: p.radio.seed, playlist: { id: p.id, name: p.name } };
+          R = { ...freshRadio(), starts: p.radio.starts.map(([artist, title]) => ({ artist, title })), style: p.radio.style, set: { ...p.radio.settings }, seed: p.radio.seed, every: p.renewal.every, playlist: { id: p.id, name: p.name } };
           keepRadio();
         } }, "Change this radio") : null),
       h("div", { class: "two" },
@@ -514,6 +539,7 @@ async function pagePlaylist(id) {
         h("section", { class: "panel pad stack", "aria-label": "This playlist" },
           h("div", { class: "switch" }, h("span", {}, h("span", { class: "strong" }, "Keep songs I add"), h("br"), h("span", { class: "dim" }, "They stay when it's made again")), keep),
           h("div", {}, h("div", { class: "strong" }, "Made from"), h("div", { class: "small" }, source(p)), h("div", { class: "dim" }, `Last changed ${when(p.updated)}`)),
+          p.renewal ? renewal(p) : null,
           p.subscription ? h("p", { class: "dim" }, "It's renewed on a schedule, from the config.") : h("div", {}, h("button", { class: "btn danger", onclick: act(async () => {
             if (!(await ask("Delete this playlist?", `“${p.name}” disappears from Navidrome. Its songs stay in the library for now, like any others.`, "Delete it", true))) return;
             await api(`/playlists/${id}/delete`, {});

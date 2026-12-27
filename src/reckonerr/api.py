@@ -18,7 +18,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, fetching, gather, previews, radio, servers, station, subscriptions, web
+from . import __version__, fetching, gather, previews, radio, renew, servers, station, subscriptions, web
 from .delivery import ServerPlaylist
 from .follow import Follower
 from .keys import Keys
@@ -63,7 +63,7 @@ class Api:
     def __init__(self, cfg, state, trawlerr, server_for, now=time.time):
         self.cfg, self.state, self.trawlerr, self.server_for, self.now = cfg, state, trawlerr, server_for, now
         self.lock, self.started = threading.Lock(), {}
-        self.asking = threading.Lock()
+        self.asking, self.renewing = threading.Lock(), set()
         self.streams = collections.Counter()  # songs being passed on, per listener
         self.previews = previews.Previews(cfg, state, trawlerr, server_for, now)
         self.follower = Follower(cfg, state, trawlerr, server_for, now)
@@ -102,6 +102,7 @@ class Api:
             "updated": p["updated"],
             "read": p["read_at"],
             "radio": self.state.recipe(p["user"], p["source_key"]),
+            "renewal": self._renewal(p, len(last.get("rows") or [])),
             "songs_asked": len(last.get("rows") or []),
             "songs_there": result.get("tracks_in_playlist", 0),
             "coming": len(result.get("coming") or []) + len(result.get("uploading") or []),
@@ -109,6 +110,26 @@ class Api:
             "missing": len(result.get("missing") or []),
             "over_limit": len(result.get("over_limit") or []),
             "keep_added": bool(self.cfg.keep_added(user, last.get("source_ref")) if own is None else own),
+        }
+
+    def _renewal(self, p, songs):
+        """When a radio renews itself, and how much of it. None: it isn't a radio."""
+        which = (p["user"], p["source_key"])
+        r = self.state.radio(*which)
+        if not r:
+            return None
+        others = max(0, songs - len(r["recipe"]["starts"]))
+        try:
+            due = renew.next_run(self.cfg, r)
+        except ValueError:  # an older version's word for it, say
+            due = None
+        return {
+            "every": r["every"],
+            "change": renew.share(self.cfg, r["change"], others),
+            "of": others,
+            "next": max(due, self.now()) if due else None,
+            "running": which in renew.running or which in self.renewing,
+            "failed": r["said"],
         }
 
     def playlists(self, who):
@@ -333,6 +354,7 @@ class Api:
         except previews.Gone:
             raise Refused(410, "that list is no longer kept: make it again") from None
         key = station.key_for(name)
+        renewal = self._schedule(body, self.state.radio(user.name, key))
         if self.state.playlist_for(user.name, key) and body.get("replace") is not True:
             raise Refused(409, f"you already have a radio called {name!r}")
         src = dataclasses.replace(src, title=name, key=key)
@@ -342,6 +364,8 @@ class Api:
             delivery = self._delivery(user)
             p = station.begin(self.cfg, self.state, self.trawlerr, delivery, src, there=there, user=user)
             self.state.keep_recipe(user.name, key, recipe)
+            if "every" in body or "change" in body:
+                self.state.set_renewal(user.name, key, now=self.now(), **renewal)
         self.follower.watch(p["id"])
         rest = (self.cfg, self.state, self.trawlerr, delivery, p)
         threading.Thread(target=self._ask, args=rest, name=f"radio {p['id']}", daemon=True).start()
@@ -361,6 +385,57 @@ class Api:
             raise Refused(400, "keep must be true, false, or null for the default")
         self.state.keep_added(p["user"], p["source_key"], keep)
         return self._playlist(self._find(who, pid))
+
+    def _schedule(self, body, r):
+        """What's asked for; what isn't mentioned stays as it is (r: the radio, if there's one)."""
+        now = {"every": None, "change": None} if r is None else r
+        every, change = body.get("every", now["every"]) or None, body.get("change", now["change"])
+        if every is not None:
+            try:
+                renew.schedule(self.cfg, every if isinstance(every, str) else "?")
+            except ValueError:
+                raise Refused(400, "every must be daily, weekly, or a number of days like 14d; or null") from None
+        if change is not None and (not isinstance(change, int) or isinstance(change, bool) or not 1 <= change <= 500):
+            raise Refused(400, "change must be a number of songs, or null for the usual share")
+        return {"every": every, "change": change}
+
+    def set_renewal(self, who, pid, body):
+        """How often a radio renews itself, and how many of its songs change then."""
+        p = self._find(who, pid)
+        r = self.state.radio(p["user"], p["source_key"])
+        if not r:
+            raise Refused(409, "only radios renew themselves")
+        self.state.set_renewal(p["user"], p["source_key"], now=self.now(), **self._schedule(body, r))
+        return self._playlist(p)
+
+    def renew(self, who, pid):
+        """Renew a radio now, without waiting for it."""
+        p = self._find(who, pid)
+        which = (p["user"], p["source_key"])
+        if not self.state.radio(*which):
+            raise Refused(409, "only radios can be renewed")
+        with self.lock:
+            if which in renew.running or which in self.renewing:
+                raise Refused(409, "it's being renewed already")
+            if len([w for w in self.renewing if w[0] == which[0]]) >= previews.WAITING:
+                raise Refused(429, "enough of your radios are being renewed already")
+            self.renewing.add(which)
+        threading.Thread(target=self._renew, args=(which,), name=f"radio renewal {pid}", daemon=True).start()
+        return {"renewing": pid}
+
+    def _renew(self, which):
+        said = None
+        try:
+            with self.previews.gathering:
+                p = renew.renew(self.cfg, self.state, self.trawlerr, self.server_for, which, now=self.now)
+            self.follower.watch(p["id"])
+        except Exception as e:  # noqa: BLE001 - nobody waits for it: the playlist's page says so
+            log.warning("renewing %s for %s failed: %s", *reversed(which), e)
+            said = str(e)[:300]
+        finally:
+            self.state.renewal_said(*which, said)
+            with self.lock:
+                self.renewing.discard(which)
 
     def restore(self, who, pid, removal):
         p = self._find(who, pid)
@@ -505,11 +580,15 @@ def answer(api, rec, method, path, query, *, body=None):
                 return 200, api.set_radio_defaults(who, body)
             except ValueError as e:
                 raise Refused(400, str(e)) from None
-        if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|delete)", path):
+        if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|renewal|renew|delete)", path):
             if m.group(2) == "keep-added":
                 return 200, api.keep_added(who, m.group(1), body.get("keep"))
             if m.group(2) == "restore":
                 return 200, api.restore(who, m.group(1), body.get("id"))
+            if m.group(2) == "renewal":
+                return 200, api.set_renewal(who, m.group(1), body)
+            if m.group(2) == "renew":
+                return 202, api.renew(who, m.group(1))
             if m.group(2) == "more":
                 return 202, api.more(who, m.group(1))
             if not (rec["manage"] or rec.get("session")):

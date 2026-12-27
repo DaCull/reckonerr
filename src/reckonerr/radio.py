@@ -347,21 +347,25 @@ def luck(seed, key):
     return random.Random(f"{seed}|{key[0]}|{key[1]}").random()
 
 
-def draw(songs, homes, cfg, seed):
+def draw(songs, homes, cfg, seed, kept=None):
     """The songs, best first with some luck, within the limits per artist and the quota of
-    new ones. Returns (songs, note)."""
+    new ones. kept: {artist: how many of their songs the playlist has already}, which count.
+    Returns (songs, note)."""
+    kept = kept or {}
     spread, scored = cfg.randomness / 100, []
     for key, s in songs.items():
         if s.score > 0:
             chance = -math.log(-math.log(luck(seed, key) or 1e-12))
             scored.append((math.log(s.score) + spread * chance, key, s))
-    want, count, taken = max(0, cfg.length - len(homes)), dict.fromkeys(homes, 1), []
+    want, count, taken = max(0, cfg.length - len(homes) - sum(kept.values())), dict.fromkeys(homes, 1), []
+    for who, songs_kept in kept.items():
+        count[who] = count.get(who, 0) + songs_kept
     # several starting artists share what one may have; the starting songs count
     own = math.ceil(cfg.per_start_artist / len(homes))
     # songs far worse than what a list of the best would end with don't fit, whoever has them
-    had, bar = dict(count), 0.0
+    had, bar, before = dict(count), 0.0, sum(count.values())
     for s in sorted(songs.values(), key=lambda s: -s.score):
-        if sum(had.values()) - len(homes) < want and had.get(s.by, 0) < (own if s.by in homes else cfg.per_artist):
+        if sum(had.values()) - before < want and had.get(s.by, 0) < (own if s.by in homes else cfg.per_artist):
             had[s.by], bar = had.get(s.by, 0) + 1, s.score
     bar *= cfg.least / 100
     scored = [(x, s) for x, _, s in sorted(scored, key=lambda x: (-x[0], x[1])) if s.score >= bar]
@@ -395,7 +399,9 @@ def draw(songs, homes, cfg, seed):
                 note += " songs fit, so there are more of the other kind"
                 note = note.replace("only 0 ", "no ", 1)
     if len(taken) < want:
-        short = f"{len(taken) + len(homes)} of {cfg.length} songs: nothing else fits these settings"
+        short = (
+            f"{len(taken) + len(homes) + sum(kept.values())} of {cfg.length} songs: nothing else fits these settings"
+        )
         note = f"{note}; {short}" if note else short
     return taken, note
 
@@ -800,8 +806,9 @@ class Radio:
         )
 
 
-def play(p, settings, seed):
-    """(songs in order, notes) for these settings. The same seed gives the same luck."""
+def play(p, settings, seed, kept=None):
+    """(songs in order, notes) for these settings. The same seed gives the same luck. kept:
+    as draw has it."""
     homes = p.homes
     rank_all(p, settings)
     usable = {}
@@ -814,5 +821,5 @@ def play(p, settings, seed):
                 s, a, p.services, settings, counts=p.weights, listened=p.listened, vouching=p.vouching, styled=p.styled
             )
             usable[key] = s
-    chosen, note = draw(usable, homes, settings, seed)
+    chosen, note = draw(usable, homes, settings, seed, kept)
     return arrange(chosen, p.artists), [note] if note else []

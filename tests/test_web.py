@@ -33,7 +33,10 @@ class Slow:
         if self.down:
             raise self.down
         job = f"{len(self.jobs):x}"
-        self.jobs[job], self.settings = [{"state": "queued", "title": t["title"]} for t in tracks], settings
+        self.jobs[job], self.settings = (
+            [{"state": "queued", "artist": t["artist"], "title": t["title"]} for t in tracks],
+            settings,
+        )
         return job
 
     def status(self, job):

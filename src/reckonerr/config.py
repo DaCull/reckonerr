@@ -110,6 +110,14 @@ class Server:
 
 
 @dataclass
+class Renew:
+    """Radios that renew themselves; each is turned on in its playlist's page."""
+
+    at: str = "04:30"  # the time of day they do, "HH:MM" local
+    change: int = 50  # the share of a playlist's songs that changes each time, in percent, unless it says otherwise
+
+
+@dataclass
 class State:
     database: str = "/config/reckonerr.db"
     keep_plans: int = 10  # plans kept per user and source (the newest applied one always stays)
@@ -172,6 +180,7 @@ class Config:
     playlists: Playlists = field(default_factory=Playlists)
     server: Server = field(default_factory=Server)
     radio: RadioSettings = field(default_factory=RadioSettings)
+    renew: Renew = field(default_factory=Renew)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -364,6 +373,10 @@ def problems(cfg):
     for where, hours in queues:
         if not 0 <= hours <= MAX_REVIEW_HOURS:
             out.append(f"{where}: queue hours must be from 0 to {MAX_REVIEW_HOURS}")
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", cfg.renew.at):
+        out.append('renew.at: "HH:MM" (24-hour, local time)')
+    if not 1 <= cfg.renew.change <= 100:
+        out.append("renew.change: a percentage, 1 to 100")
     names = [u.name for u in cfg.users]
     if len(set(names)) != len(names):
         out.append("user names must be unique")

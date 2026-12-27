@@ -56,6 +56,16 @@ CREATE TABLE gathered (
 );
 """,
     7: signin.LAYOUT_7,
+    8: """
+-- how often a radio renews itself (NULL: it doesn't) and how many songs change (NULL: the
+-- config's share of them); the slot it last ran for, and when a failed one is tried again
+ALTER TABLE radios ADD COLUMN every TEXT;
+ALTER TABLE radios ADD COLUMN change INTEGER;
+ALTER TABLE radios ADD COLUMN last_run REAL;
+ALTER TABLE radios ADD COLUMN retry_at REAL;
+ALTER TABLE radios ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE radios ADD COLUMN said TEXT;
+""",
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -292,13 +302,39 @@ class State:
     # -- radios ------------------------------------------------------------------
     def keep_recipe(self, user, source_key, recipe):
         self._exec(
-            "INSERT OR REPLACE INTO radios (user, source_key, recipe, at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO radios (user, source_key, recipe, at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (user, source_key) DO UPDATE SET recipe = excluded.recipe, at = excluded.at",
             (user, source_key, json.dumps(recipe), time.time()),
         )
 
+    def radio(self, user, source_key):
+        """What a radio's playlist is made from, and when it renews itself."""
+        r = self._one("SELECT * FROM radios WHERE user = ? AND source_key = ?", (user, source_key))
+        return {**r, "recipe": json.loads(r["recipe"])} if r else None
+
     def recipe(self, user, source_key):
-        r = self._one("SELECT recipe FROM radios WHERE user = ? AND source_key = ?", (user, source_key))
-        return json.loads(r["recipe"]) if r else None
+        return (self.radio(user, source_key) or {}).get("recipe")
+
+    def radios(self):
+        return self.all("SELECT * FROM radios ORDER BY user, source_key")
+
+    def set_renewal(self, user, source_key, *, every, change=None, now=None):
+        """every: None stops it. Counted from now if it's new or changed."""
+        self._exec(
+            "UPDATE radios SET change = ?, last_run = CASE WHEN every IS ? THEN last_run ELSE ? END, every = ?, "
+            "retry_at = NULL, tries = 0, said = NULL WHERE user = ? AND source_key = ?",
+            (change, every, now if now is not None else time.time(), every, user, source_key),
+        )
+
+    def renewed(self, user, source_key, slot, *, said=None, retry_at=None, tries=0):
+        """How a scheduled renewal went. said: what went wrong."""
+        self._exec(
+            "UPDATE radios SET last_run = ?, said = ?, retry_at = ?, tries = ? WHERE user = ? AND source_key = ?",
+            (slot, said, retry_at, tries, user, source_key),
+        )
+
+    def renewal_said(self, user, source_key, said):
+        self._exec("UPDATE radios SET said = ? WHERE user = ? AND source_key = ?", (said, user, source_key))
 
     def radio_defaults(self, user):
         r = self._one("SELECT settings FROM radio_defaults WHERE user = ?", (user,))
@@ -376,6 +412,14 @@ class State:
         with self.lock:
             self.conn.executemany("DELETE FROM downloads WHERE plan_id = ? AND row = ?", [(plan_id, n) for n in rows])
             self.conn.commit()
+
+    def move_downloads(self, plan_id, to, rows):
+        """These songs (row numbers, and their new ones) are now another plan's."""
+        with self.write() as c:
+            for old, new in rows.items():
+                c.execute(
+                    "UPDATE downloads SET plan_id = ?, row = ? WHERE plan_id = ? AND row = ?", (to, new, plan_id, old)
+                )
 
     def downloads_used(self, user, since):
         """(how many songs were asked for since then, when the oldest of them was)."""
