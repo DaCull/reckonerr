@@ -3,7 +3,7 @@ there already, fetching by policy and within the download limit, the playlist)."
 
 import logging
 
-from . import __version__, availability, fetching, importer, mix
+from . import __version__, availability, fetching, importer, mix, unsure
 from .config import Subscription
 from .gather import credited, title_key
 from .limits import Allowance
@@ -87,7 +87,7 @@ def save(cfg, state, trawlerr, delivery, src, *, there, user, limited=True, chec
         trawlerr,
         delivery,
         state,
-        policy=cfg.import_.policy(),
+        policy=unsure.policy(cfg, state, user.name, src.key),
         progress=progress,
         settings={**cfg.review_for(), "user": user.name},
         allowance=allowance,
@@ -146,7 +146,7 @@ def _ask_for_rest(cfg, state, trawlerr, delivery, p):
         mapping, held, over = fetching.fetch(
             rows,
             trawlerr,
-            cfg.import_.policy(),
+            unsure.policy(cfg, state, user.name, p["source_key"]),
             settings=settings,
             allowance=allowance,
             leave_out=removed | others,

@@ -73,6 +73,11 @@ CREATE TABLE hidden_artists (
     PRIMARY KEY (user, artist)
 );
 """,
+    10: """
+-- what happens to songs trawlerr isn't sure of (unsure.py): a playlist's own say, and a listener's
+ALTER TABLE playlists ADD COLUMN unsure TEXT;
+CREATE TABLE unsure_choices (user TEXT PRIMARY KEY, choice TEXT NOT NULL);
+""",
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -299,6 +304,19 @@ class State:
         """A playlist's own choice: do songs the listener adds stay? None: the config's."""
         keep = None if keep is None else int(keep)
         self._exec("UPDATE playlists SET keep_added = ? WHERE user = ? AND source_key = ?", (keep, user, source_key))
+
+    def set_unsure(self, user, source_key, action):
+        """A playlist's own say over songs trawlerr isn't sure of. None: as usual."""
+        self._exec("UPDATE playlists SET unsure = ? WHERE user = ? AND source_key = ?", (action, user, source_key))
+
+    def unsure_choice(self, user):
+        return (self._one("SELECT choice FROM unsure_choices WHERE user = ?", (user,)) or {}).get("choice")
+
+    def choose_unsure(self, user, choice):
+        if choice:
+            self._exec("INSERT OR REPLACE INTO unsure_choices VALUES (?, ?)", (user, choice))
+        else:
+            self._exec("DELETE FROM unsure_choices WHERE user = ?", (user,))
 
     def drop_playlist(self, user, source_key):
         """Forget a playlist that was deleted, but not what was played in it."""

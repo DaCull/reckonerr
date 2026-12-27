@@ -34,6 +34,7 @@ from . import (
     station,
     subscriptions,
     tools,
+    unsure,
 )
 from .availability import mmss
 from .clients import Trawlerr
@@ -152,7 +153,9 @@ def cmd_apply(ctx, args):
     if p["applied"] and not args.again:
         sys.exit(f"plan {args.plan} was already applied; make a new plan, or use --again")
     skip = {int(x) for x in args.skip.split(",") if x.strip()} if args.skip else set()
-    policy = ctx.cfg.import_.policy() if args.when_sure else fetching.FETCH_ALL
+    policy = fetching.FETCH_ALL
+    if args.when_sure:
+        policy = unsure.policy(ctx.cfg, ctx.state, p["user"], p["source_key"], p["source_ref"])
     _apply(ctx, p, skip, args, policy)
 
 
@@ -162,7 +165,8 @@ def cmd_run(ctx, args):
     args_json, args.json = args.json, False
     p = cmd_plan(ctx, args, report=False)
     args.json = args_json
-    _apply(ctx, p, set(), args, ctx.cfg.import_.policy())
+    policy = unsure.policy(ctx.cfg, ctx.state, p["user"], p["source_key"], p["source_ref"])
+    _apply(ctx, p, set(), args, policy)
 
 
 def ask_review(row, track):
@@ -243,6 +247,29 @@ def cmd_playlists(ctx, args):
             f" ({'by default' if r['keep_added'] is None else 'set for this playlist'})"
         )
     print("change that: reckonerr keep-added <number> on|off|default" if rows else "no imported playlists yet")
+
+
+def cmd_unsure(ctx, args):
+    """What happens to songs trawlerr isn't sure of: for everything of a listener's, or one
+    playlist."""
+    if args.playlist:
+        p = next((r for r in ctx.state.playlists() if r["number"] == args.playlist), None)
+        if not p:
+            raise ValueError(f"no playlist {args.playlist} (see reckonerr playlists)")
+        if args.what:
+            if args.what == "scheduled":
+                raise ValueError("scheduled is for all of someone's playlists, not for one")
+            ctx.state.set_unsure(p["user"], p["source_key"], None if args.what == "default" else args.what)
+        last = ctx.state.latest_applied(p["user"], p["source_key"]) or {}
+        found = unsure.policy(ctx.cfg, ctx.state, p["user"], p["source_key"], last.get("source_ref"))
+        return print(f"{p['name']}: {unsure.word(found)}")
+    user = ctx.cfg.user(args.user)
+    if args.what == "skip":
+        raise ValueError("skip is for one playlist (--playlist), or in the config")
+    if args.what:
+        ctx.state.choose_unsure(user.name, None if args.what == "default" else args.what)
+    choice = ctx.state.unsure_choice(user.name)
+    return print(f"{user.name}: {choice or 'as the config says'}")
 
 
 def cmd_keep_added(ctx, args):
@@ -798,6 +825,15 @@ def main(argv=None):
     p.add_argument("number", type=int, help="its number in `reckonerr playlists`")
     p.add_argument("what", choices=("on", "off", "default"))
     p.set_defaults(fn=cmd_keep_added)
+    p = sub.add_parser("unsure", help="what happens to songs trawlerr isn't sure of")
+    p.add_argument("what", nargs="?", choices=("fetch", "review", "skip", "scheduled", "default"),
+                   help="take trawlerr's pick, wait for your answer, leave the song out, or fetch only for "
+                        "playlists that renew themselves")  # fmt: skip
+    p.add_argument(
+        "--playlist", type=int, metavar="N", help="only for this one, by its number in `reckonerr playlists`"
+    )
+    p.add_argument("--user")
+    p.set_defaults(fn=cmd_unsure)
     p = sub.add_parser("history", help="past runs of each playlist, why each song was in it, what you did with it")
     p.add_argument("run", nargs="?", type=int, help="a run's number, to see its songs")
     p.add_argument("--user")

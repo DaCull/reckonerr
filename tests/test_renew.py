@@ -244,6 +244,8 @@ def test_radios_from_before(tmp_path):
     for column in ("every", "change", "last_run", "retry_at", "tries", "said"):
         state._exec(f"ALTER TABLE radios DROP COLUMN {column}")
     state._exec("DROP TABLE hidden_artists")
+    state._exec("DROP TABLE unsure_choices")
+    state._exec("ALTER TABLE playlists DROP COLUMN unsure")
     state._exec("PRAGMA user_version = 7")
     r = State(path).radio(*KEY)
     assert r["every"] is None and r["recipe"]["starts"] and renew.next_run(config.Config(), r) is None

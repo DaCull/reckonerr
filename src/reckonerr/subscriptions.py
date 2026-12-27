@@ -8,7 +8,7 @@ every hour."""
 import logging
 import time
 
-from . import importer, tools
+from . import importer, tools, unsure
 from .availability import ready
 from .delivery import ServerPlaylist
 from .limits import Allowance
@@ -16,8 +16,6 @@ from .limits import Allowance
 log = logging.getLogger("reckonerr")
 MISS_RETRY_S = 86400
 RETRY_S, RETRIES = 3600, 5  # a failed run is tried again hourly, this many times
-UNSURE = ("likely", "doubtful", "name only")
-
 
 running = set()  # the keys (key_of) of the syncs this process is at
 
@@ -28,13 +26,6 @@ class Running(RuntimeError):
 
 def key_of(sub, user):
     return f"{user.name}|{sub.source}"
-
-
-def policy_for(cfg, sub):
-    policy = cfg.import_.policy()
-    if sub.unsure:
-        policy.update(dict.fromkeys(UNSURE, sub.unsure))
-    return policy
 
 
 label = importer.label
@@ -77,7 +68,7 @@ def _sync(cfg, trawlerr, state, server_for, sub, *, user, now, progress, slot, l
         trawlerr,
         delivery,
         state,
-        policy=policy_for(cfg, sub),
+        policy=unsure.policy(cfg, state, user.name, src.key, sub.source),
         skip=skip,
         progress=progress,
         settings={**cfg.review_for(sub), "user": user.name},

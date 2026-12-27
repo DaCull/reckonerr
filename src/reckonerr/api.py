@@ -19,7 +19,21 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, fetching, gather, mix, previews, radio, renew, report, servers, station, subscriptions, web
+from . import (
+    __version__,
+    fetching,
+    gather,
+    mix,
+    previews,
+    radio,
+    renew,
+    report,
+    servers,
+    station,
+    subscriptions,
+    unsure,
+    web,
+)
 from .delivery import ServerPlaylist
 from .follow import Follower
 from .keys import Keys
@@ -112,7 +126,12 @@ class Api:
             "missing": len(result.get("missing") or []),
             "over_limit": len(result.get("over_limit") or []),
             "keep_added": bool(self.cfg.keep_added(user, last.get("source_ref")) if own is None else own),
+            "unsure": p["unsure"],  # its own say; none: unsure_usual, which the rest of the settings add up to
+            "unsure_usual": unsure.word(self._policy(p, last, own=False)),
         }
+
+    def _policy(self, p, plan, *, own=True):
+        return unsure.policy(self.cfg, self.state, p["user"], p["source_key"], plan.get("source_ref"), own=own)
 
     def _renewal(self, p, songs):
         """When a radio renews itself, and how much of it. None: it isn't a radio."""
@@ -437,6 +456,56 @@ class Api:
         self.state.keep_added(p["user"], p["source_key"], keep)
         return self._playlist(self._find(who, pid))
 
+    def set_unsure(self, who, pid, action):
+        """What happens to this playlist's songs that trawlerr isn't sure of, also those that
+        wait for an answer now."""
+        p = self._find(who, pid)
+        if action is not None and action not in unsure.ACTIONS:
+            raise Refused(400, "unsure must be fetch, review or skip, or null for the usual")
+        self.state.set_unsure(p["user"], p["source_key"], action)
+        return {**self._playlist(self._find(who, pid)), "taken": self.take(who, pid)}
+
+    def unsure(self, who):
+        """What this listener wants done with songs trawlerr isn't sure of. usual: what the
+        config does, for playlists made by hand and for those that renew themselves."""
+        usual = self.cfg.import_.policy()
+        return {
+            "choice": self.state.unsure_choice(self._one(who).name),
+            "usual": unsure.word(usual),
+            "usual_scheduled": self.cfg.import_.scheduled or unsure.word(usual),
+        }
+
+    def choose_unsure(self, who, choice):
+        user = self._one(who)
+        if choice is not None and choice not in unsure.CHOICES:
+            raise Refused(400, "choice must be fetch, scheduled or review, or null for what the config says")
+        self.state.choose_unsure(user.name, choice)
+        return {**self.unsure(who), "taken": self.take(who)}
+
+    def take(self, who, pid=None, *, everything=False):
+        """Take trawlerr's pick for songs that wait for an answer, where the settings say that
+        its picks are taken (everything: wherever they are); how many."""
+        taken = 0
+        for pl in self._playlists(who):
+            if pid and public_id(pl["user"], pl["source_key"]) != pid:
+                continue
+            p = self.state.latest_applied(pl["user"], pl["source_key"])
+            waiting, tracks = (
+                ((p or {}).get("result") or {}).get("waiting"),
+                ((p or {}).get("result") or {}).get("tracks"),
+            )
+            if not waiting:
+                continue
+            policy, sure = self._policy(pl, p), {r["n"]: r["confidence"] for r in p["rows"]}
+            for n in waiting:
+                if str(n) in (tracks or {}) and (everything or policy.get(sure.get(n)) == "fetch"):
+                    try:
+                        self.decide(who, p["id"], n, {"action": "accept"})
+                        taken += 1
+                    except (Refused, HttpError, OSError) as e:  # answered already, or expired
+                        log.info("%s, song %s: trawlerr's pick wasn't taken: %s", p["name"], n, e)
+        return taken
+
     def _schedule(self, body, r):
         """What's asked for; what isn't mentioned stays as it is (r: the radio, if there's one)."""
         now = {"every": None, "change": None} if r is None else r
@@ -631,6 +700,10 @@ def answer(api, rec, method, path, query, *, body=None):
                 raise Refused(409, str(e)) from None
         if path == "/api/v1/hidden-artists":
             return 200, api.hide(who, body)
+        if path == "/api/v1/unsure":
+            return 200, api.choose_unsure(who, body.get("choice"))
+        if path == "/api/v1/reviews/accept":
+            return 202, {"taken": api.take(who, body.get("playlist"), everything=True)}
         if path == "/api/v1/radio/save":
             return 202, api.save(who, body)
         if path == "/api/v1/radio/settings":
@@ -639,7 +712,7 @@ def answer(api, rec, method, path, query, *, body=None):
             except ValueError as e:
                 raise Refused(400, str(e)) from None
         if m := re.fullmatch(
-            r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|renewal|renew|copy|delete)", path
+            r"/api/v1/playlists/([0-9a-f]{12})/(keep-added|restore|more|renewal|renew|copy|unsure|delete)", path
         ):
             if m.group(2) == "keep-added":
                 return 200, api.keep_added(who, m.group(1), body.get("keep"))
@@ -647,6 +720,8 @@ def answer(api, rec, method, path, query, *, body=None):
                 return 200, api.restore(who, m.group(1), body.get("id"))
             if m.group(2) == "renewal":
                 return 200, api.set_renewal(who, m.group(1), body)
+            if m.group(2) == "unsure":
+                return 200, api.set_unsure(who, m.group(1), body.get("unsure"))
             if m.group(2) == "copy":
                 return 201, api.copy(who, m.group(1), body.get("name"))
             if m.group(2) == "renew":
@@ -681,7 +756,7 @@ def answer(api, rec, method, path, query, *, body=None):
         return 200, api.radio_settings(who)
     if path == "/api/v1/hidden-artists":
         return 200, api.hidden(who)
-    for name in ("playlists", "subscriptions", "limits", "reviews"):
+    for name in ("playlists", "subscriptions", "limits", "reviews", "unsure"):
         if path == f"/api/v1/{name}":
             return 200, getattr(api, name)(who)
     if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})", path):

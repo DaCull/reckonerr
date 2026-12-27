@@ -1,5 +1,15 @@
 # What's new in reckonerr
 
+## 0.24.0 (2026-12-27)
+
+- Songs trawlerr isn't sure of can be taken without asking you: for everything, only for
+  playlists that renew themselves, or for one playlist (Activity, a playlist's page, or
+  `reckonerr unsure`). For a whole server: `[import] scheduled`.
+- "Take all of its picks" on the Review page.
+
+As before, they wait for your answer unless you change it. The database gets a new layout; the
+one before is kept beside it as `.before-layout-10`.
+
 ## 0.23.0 (2026-12-27)
 
 - A radio can start from what you've been playing, and from what you're playing by then each time

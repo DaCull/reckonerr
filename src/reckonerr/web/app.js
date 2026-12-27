@@ -537,6 +537,19 @@ const STATES = {
   offered: ["here", "here"], coming: ["on its way", "coming"], uploading: ["waiting for its uploader", "coming"], waiting: ["needs your review", "ask"],
   missing: ["not found", "no"], blocked: ["blocked", "no"], "over limit": ["over the download limit", "no"], skipped: ["skipped", "no"],
 };
+const DOES = { fetch: "Take its pick", review: "Ask me", skip: "Leave them out", mixed: "it depends how sure" };
+const does = (what) => (what === "mixed" ? DOES.mixed : DOES[what].toLowerCase());
+const taken = (r, say) => toast(r.taken ? `${say} ${songs(r.taken)} that ${r.taken === 1 ? "was" : "were"} waiting ${r.taken === 1 ? "is" : "are"} on the way.` : say);
+/** What to do with songs trawlerr isn't sure of, wherever a playlist has no say of its own. */
+function unsureChoice(u, then) {
+  const usual = u.usual === u.usual_scheduled ? does(u.usual) : `${does(u.usual)}; playlists that renew themselves: ${does(u.usual_scheduled)}`;
+  const pick = h("select", { class: "in", "aria-label": "When trawlerr isn't sure of a song", onchange: async () => {
+    try { taken(await api("/unsure", { choice: pick.value || null }), "Saved."); then(); } catch (e) { complain(e); }
+  } }, [["", `The server's default (${usual})`], ["review", "Ask me"], ["fetch", "Take its pick"], ["scheduled", "Take its pick in playlists that renew themselves, else ask me"]]
+    .map(([v, text]) => h("option", { value: v }, text)));
+  pick.value = u.choice || "";
+  return h("label", { class: "field" }, h("span", { class: "strong" }, "When trawlerr isn't sure of a song"), pick, h("span", { class: "dim" }, "A playlist's own page can say otherwise."));
+}
 async function pagePlaylist(id) {
   const box = h("div", { class: "stack" });
   async function load() {
@@ -545,6 +558,12 @@ async function pagePlaylist(id) {
     if (p.coming || p.to_review || p.renewal?.running) again(p.renewal?.running ? 3000 : 6000, load);
   }
   const act = (what) => async () => { try { await what(); } catch (e) { complain(e); } };
+  function unsure(p) {
+    const pick = h("select", { class: "in", onchange: act(async () => { taken(await api(`/playlists/${id}/unsure`, { unsure: pick.value || null }), "Saved."); await load(); }) },
+      [["", `As usual (${does(p.unsure_usual)})`], ...["fetch", "review", "skip"].map((v) => [v, DOES[v]])].map(([v, text]) => h("option", { value: v }, text)));
+    pick.value = p.unsure || "";
+    return pick;
+  }
   function renewal(p) {
     const r = p.renewal, set = (body) => act(async () => { await api(`/playlists/${id}/renewal`, body); await load(); })();
     const say = (n) => (n >= r.of ? "All of them" : `${n} of ${r.of}`);
@@ -592,6 +611,7 @@ async function pagePlaylist(id) {
         h("section", { class: "panel pad stack", "aria-label": "This playlist" },
           h("div", { class: "switch" }, h("span", {}, h("span", { class: "strong" }, "Keep songs I add"), h("br"), h("span", { class: "dim" }, "They stay when it's made again")), keep),
           h("div", {}, h("div", { class: "strong" }, "Made from"), h("div", { class: "small" }, source(p)), h("div", { class: "dim" }, `Last changed ${when(p.updated)}`)),
+          h("label", { class: "field" }, h("span", { class: "strong" }, "When trawlerr isn't sure of a song"), unsure(p)),
           p.renewal ? renewal(p) : null,
           p.songs.length ? h("div", { class: "row" }, h("span", { class: "dim grow" }, "Keep it as it is now, as a playlist that doesn't change"), h("button", { class: "btn", onclick: act(async () => {
             const day = new Date().toLocaleDateString([], { day: "numeric", month: "long" });
@@ -631,7 +651,7 @@ async function bugReport() {
   d.showModal();
 }
 async function pageActivity() {
-  const [{ limits }, { runs }, { playlists }] = await Promise.all([api("/limits"), api("/runs?count=30"), api("/playlists")]);
+  const [{ limits }, { runs }, { playlists }, u] = await Promise.all([api("/limits"), api("/runs?count=30"), api("/playlists"), api("/unsure")]);
   const l = limits[0], review = playlists.reduce((n, p) => n + p.to_review, 0), seen = new Set();
   if (playlists.some((p) => p.coming)) again(8000, render);
   const latest = (r) => { const first = !seen.has(r.playlist); seen.add(r.playlist); return first ? playlists.find((p) => p.id === r.playlist) : null; };
@@ -643,6 +663,7 @@ async function pageActivity() {
         l.more_at ? h("span", { class: "push dim" }, `room for more from ${when(l.more_at)}`) : null),
       l.limit ? h("div", { class: "meter", role: "img", "aria-label": `${l.used} of ${l.limit} used` }, h("div", { width: `${Math.min(100, (100 * l.used) / l.limit)}%` })) : null),
     review ? h("section", { class: "panel pad row" }, h("div", { class: "grow" }, h("h2", {}, `${songs(review)} to review`), h("p", { class: "dim" }, "trawlerr found something, but isn't sure it's the right one.")), h("a", { class: "btn primary", href: "#/review" }, "Review")) : null,
+    h("section", { class: "panel pad" }, unsureChoice(u, render)),
     h("h2", {}, "What was made or renewed"),
     runs.length ? h("div", { class: "panel box" }, h("table", { class: "t fold" },
       h("thead", {}, h("tr", {}, ["Playlist", "How it went", "When"].map((t) => h("th", { scope: "col" }, t)))),
@@ -656,10 +677,15 @@ async function pageActivity() {
 
 // -- reviews ---------------------------------------------------------------------------
 async function pageReview() {
-  const { reviews } = await api("/reviews");
+  const [{ reviews }, u] = await Promise.all([api("/reviews"), api("/unsure")]);
+  const choice = h("section", { class: "panel pad" }, unsureChoice(u, render));
+  const all = h("button", { class: "btn primary", onclick: async () => {
+    all.disabled = true;
+    try { const r = await api("/reviews/accept", {}); toast(`${songs(r.taken)} on the way`); setTimeout(render, 500); } catch (e) { complain(e); all.disabled = false; }
+  } }, "Take all of its picks");
   const $all = h("div", { class: "stack" });
   const none = () => h("div", { class: "panel wait" }, h("p", {}, "Nothing to review. Songs trawlerr isn't sure of show up here."));
-  if (!reviews.length) return [h("h1", {}, "Review"), none()];
+  if (!reviews.length) return [h("h1", {}, "Review"), choice, none()];
   for (const r of reviews) {
     const card = h("section", { class: "panel review", "aria-label": r.wanted.title });
     const say = (body, text) => async () => {
@@ -689,7 +715,7 @@ async function pageReview() {
     ]);
     $all.append(card);
   }
-  return [h("h1", {}, "Review"), h("p", { class: "dim" }, "Songs trawlerr found something for, without being sure. The play button is Deezer's 30 seconds of the song that was wanted."), $all];
+  return [h("div", { class: "head" }, h("h1", {}, "Review"), all), choice, h("p", { class: "dim" }, "Songs trawlerr found something for, without being sure. The play button is Deezer's 30 seconds of the song that was wanted."), $all];
 }
 
 // -- off it goes -----------------------------------------------------------------------

@@ -25,6 +25,7 @@ good = "fetch"
 likely = "review"
 doubtful = "review"
 name_only = "review"
+# scheduled = "fetch"        # the last three, for playlists that renew themselves (default: as above)
 
 # How long trawlerr holds a track for your answer, and what then: expire (start over),
 # accept (trawlerr's pick) or skip. Runs you start yourself are answered at the

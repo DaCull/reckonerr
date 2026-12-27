@@ -6,7 +6,7 @@ Playlist bots for a self-hosted music server: they decide *what* to play, and
 [trawlerr](https://github.com/DaCull/trawlerr) fetches anything that isn't in the
 library yet. Playlists land in Navidrome, under each person's own account.
 
-Status: v0.23, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
+Status: v0.24, personal use. Needs trawlerr 0.5 or later (it checks). Two bots so far: **import**, run by hand or on
 a schedule, and **radio**, playlists grown from a song that can renew themselves.
 
 ## Written mostly by AI: human review wanted
@@ -98,6 +98,20 @@ placeholder names:
 Other commands: `reckonerr import refresh <plan>` (adds tracks that arrived since),
 `reckonerr import show <plan>`, `reckonerr playlists`,
 `reckonerr check-config` (checks trawlerr and each user's Navidrome key).
+
+### Songs trawlerr isn't sure of
+
+By default they wait for your answer. If you'd rather have trawlerr's pick, and skip the odd
+wrong one while listening, say so. The first of these that says something counts:
+
+1. the playlist: on its page, or `reckonerr unsure fetch --playlist 3` (`fetch`, `review`, `skip`)
+2. its subscription: `unsure` in the config
+3. you: on the Activity page, or `reckonerr unsure fetch`; `scheduled` takes the picks only in
+   playlists that renew themselves (radios and subscriptions), and asks you in the others
+4. the server: `[import]` in the config, where `scheduled` is for playlists that renew themselves
+
+Choosing on the web page also takes the picks that are waiting already, where the choice applies.
+"Take all of its picks" on the Review page does that once, without changing anything else.
 
 ## Subscriptions
 
@@ -403,6 +417,9 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | `POST /radio/save` | `{"preview": <its id>, "name", "replace", "every", "change"}`: make it a playlist, without waiting for the downloads |
 | `POST /playlists/<id>/renewal`, `/renew` | `{"every": "daily", "weekly", "14d" ... or null, "change": songs, or null for the usual share}`: when a radio renews itself; renew it now, without waiting for it |
 | `POST /playlists/<id>/keep-added`, `/restore`, `/more`, `/delete` | keep songs they add; let one back in; ask again for what wasn't found; delete it |
+| `GET /unsure`, `POST /unsure` | what happens to songs trawlerr isn't sure of: `{"choice": "fetch", "scheduled", "review" or null}` |
+| `POST /playlists/<id>/unsure` | the same for one playlist: `{"unsure": "fetch", "review", "skip" or null}` |
+| `POST /reviews/accept` | `{"playlist"}`, optional: take trawlerr's pick for all that wait |
 | `GET /reviews`, `POST /reviews/<plan>/<row>` | songs trawlerr isn't sure of; the answer to one |
 | `GET /listen/<song>`, `GET /clip?artist=&title=` | a song from the library; Deezer's clip of one |
 

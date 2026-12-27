@@ -52,6 +52,8 @@ class Import:
     likely: str = "review"
     doubtful: str = "review"
     name_only: str = "review"
+    # for the unsure ones (the last three) of playlists that renew themselves; empty: as above
+    scheduled: str = ""
 
     def policy(self):
         return {
@@ -376,6 +378,8 @@ def problems(cfg):
     for conf, action in cfg.import_.policy().items():
         if action not in ("fetch", "review", "skip"):
             out.append(f"import: {conf!r} must be fetch, review or skip (not {action!r})")
+    if cfg.import_.scheduled not in ("", "fetch", "review", "skip"):
+        out.append("import.scheduled must be fetch, review or skip, or empty")
     for s in cfg.subscriptions:
         try:
             s.interval_s  # noqa: B018 - validates
