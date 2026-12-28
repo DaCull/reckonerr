@@ -1,5 +1,15 @@
 # What's new in reckonerr
 
+## 0.26.0 (2026-12-28)
+
+- Playlists with more than 500 songs to get work. trawlerr takes 500 at once, so the whole
+  import failed; now they're asked for in parts.
+- A radio doesn't wait for MusicBrainz any more before it asks Deezer and YouTube Music, which
+  saves several seconds for a song it hasn't looked up before.
+- Limits on years and genres stay quick as more songs are known.
+- Behind a reverse proxy with TLS, the sign-in cookie is only sent over TLS.
+- In the terminal, a file's name can't write over the line it's shown in.
+
 ## 0.25.0 (2026-12-27)
 
 - A radio can keep to certain years and genres, or stay away from a genre (`--years`,

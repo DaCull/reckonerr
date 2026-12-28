@@ -29,8 +29,10 @@ def session_token(headers):
     return found.value if found else None
 
 
-def cookie(token, max_age=int(SESSION_S)):
-    return f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
+def cookie(handler, token, max_age=int(SESSION_S)):
+    # behind a reverse proxy with TLS the browser must never send it in the clear
+    secure = "; Secure" if (handler.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https" else ""
+    return f"{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
 
 
 def serve(handler, path):

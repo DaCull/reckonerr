@@ -425,8 +425,9 @@ class State:
         with self.write() as c:
             c.execute("DELETE FROM facts WHERE at < ? OR (at < ? AND year IS NULL AND genres = '[]')",
                       (since, unknown_since))  # fmt: skip
-            rows = c.execute("SELECT song, year, genres FROM facts").fetchall()
-        return {r["song"]: (r["year"], json.loads(r["genres"])) for r in rows if r["song"] in songs}
+            query = "SELECT song, year, genres FROM facts WHERE song IN (SELECT value FROM json_each(?))"
+            rows = c.execute(query, (json.dumps(list(songs)),)).fetchall()
+        return {r["song"]: (r["year"], json.loads(r["genres"])) for r in rows}
 
     def keep_facts(self, found, now):
         with self.write() as c:

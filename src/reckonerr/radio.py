@@ -510,12 +510,17 @@ def why(song, artist, homes, titles=()):
 
 
 # -- a run ---------------------------------------------------------------------------------------
-def start_song(text, trawlerr, user):
-    """The starting song as MusicBrainz knows it, if trawlerr can say; (Entry, note)."""
+def named(text):
+    """A starting song as it was given, or None if that isn't "Artist - Title"."""
     artist, dash, title = text.partition(" - ") if isinstance(text, str) else (text[0], "-", text[1])
-    if not dash or not artist.strip() or not title.strip():
+    return Entry(1, artist.strip(), title.strip()) if dash and artist.strip() and title.strip() else None
+
+
+def start_song(text, trawlerr, user):
+    """The starting song as MusicBrainz knows it, if trawlerr can say; (Entry, its ID there, note)."""
+    start = named(text)
+    if not start:
         raise ValueError('give the starting song as "Artist - Title"')
-    start = Entry(1, artist.strip(), title.strip())
     try:
         found = trawlerr.check(start, user.name)
     except Exception as e:  # noqa: BLE001 - it only helps
@@ -724,13 +729,16 @@ class Radio:
         self.cfg, self.state, self.trawlerr, self.server = cfg, state, trawlerr, server
         self.user, self.now = user, now
         self.took = []  # (service, seconds) for each time one was asked
+        self.asked = set()  # what of that is kept: (seed, depth, service)
 
     def gather(self, start, services, depth, *, fresh=False, slow=()):
         """({service: answer}, [notes]). Asks the services side by side, or uses what they
         said in the last few hours. slow: the services to leave their slow part out of."""
         seed = f"{__version__}|{artist_key(start.artist)}|{title_key(start.title)}"  # an update asks anew
         since = self.now() - CACHE_S
-        kept = {d: {} if fresh else self.state.gathered(seed, d, since) for d in {1, depth}}
+        kept = {d: self.state.gathered(seed, d, since) for d in {1, depth}}
+        if fresh:  # only what was asked for this very radio
+            kept = {d: {k: v for k, v in got.items() if (seed, d, k) in self.asked} for d, got in kept.items()}
         answers, notes = {}, []
 
         def one(name):
@@ -747,6 +755,7 @@ class Radio:
             # would keep a service busy that's busy already
             kept_for = HOLES_S if got["notes"] else CACHE_S
             self.state.keep_gathered(seed, as_kept, far, got, self.now() - CACHE_S + kept_for)
+            self.asked.add((seed, far, as_kept))
             return got
 
         with ThreadPoolExecutor(max(1, len(services))) as workers:
@@ -779,8 +788,17 @@ class Radio:
         services = [s for s in tools.GATHERERS if getattr(settings, f"weight_{s}")]
         if not services:
             raise ValueError("every service is turned off (weight_deezer and the others are 0)")
+        depth = 2 if settings.distance >= FAR else 1
+        # trawlerr's lookup can take long, when MusicBrainz is busy. Only ListenBrainz needs
+        # what it says; the others are asked meanwhile, and their answers are kept for later
+        early = [s for s in services if s != "listenbrainz"]
+        with ThreadPoolExecutor(MOST_STARTS) as workers:
+            names = [n for n in map(named, texts) if n] if len(texts) <= MOST_STARTS else []
+            for n in names if early else []:
+                workers.submit(self.gather, n, early, depth, fresh=fresh)
+            looked_up = [self.find(text) for text in texts]
         found, seen = [], set()
-        for start, start_id, notes in [self.find(text) for text in texts]:
+        for start, start_id, notes in looked_up:
             key = (artist_key(start.artist), title_key(start.title))
             if key not in seen:
                 seen.add(key)
@@ -794,7 +812,6 @@ class Radio:
             how = {"mix": settings.sound_mix, "style": style, "style_share": settings.weight_style}
             heard, notes = hear(self.server, starts, [f[1] for f in found], listener, **how)
         clock.lap("sound")
-        depth = 2 if settings.distance >= FAR else 1
         # Deezer says which songs are an artist's best known ones, and much sooner
         slow = {"listenbrainz"} if not settings.listenbrainz_songs and "deezer" in services else set()
 

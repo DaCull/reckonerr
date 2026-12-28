@@ -51,8 +51,15 @@ from .util import HttpError
 CONTROL = {c: None for c in (*range(32), *range(127, 160)) if c not in (9, 10, 13)}
 
 
+def _shown(text):
+    """Without control characters; a return only at the start, where the progress line has it:
+    further on, a file name could write over the line it's in."""
+    text = text.translate(CONTROL)
+    return text[:1] + text[1:].replace("\r", "")
+
+
 def print(*args, **kw):  # noqa: A001 - every line this program shows goes through here
-    builtins.print(*(a.translate(CONTROL) if isinstance(a, str) else a for a in args), **kw)
+    builtins.print(*(_shown(a) if isinstance(a, str) else a for a in args), **kw)
 
 
 class Ctx:

@@ -832,7 +832,7 @@ def make_handler(api, keys):
                 raise Refused(502, "Navidrome can't be asked just now: try again in a moment") from None
             if not found:
                 raise Refused(401, "that isn't right, or this account isn't set up in reckonerr")
-            self._send(200, {"name": found[1]}, {"Set-Cookie": web.cookie(found[0])})
+            self._send(200, {"name": found[1]}, {"Set-Cookie": web.cookie(self, found[0])})
 
         def _listen(self, who, song_id):
             """A song from the library, passed on from the music server."""
@@ -886,7 +886,7 @@ def make_handler(api, keys):
                     if path == "/api/v1/login":
                         return self._login(body)
                     api.signin.logout(web.session_token(self.headers))
-                    return self._send(200, {}, {"Set-Cookie": web.cookie("", 0)})
+                    return self._send(200, {}, {"Set-Cookie": web.cookie(self, "", 0)})
                 rec = self._who()
                 if not rec or not may_see(api, rec):
                     raise Refused(401, "missing or wrong API key (X-Api-Key), or not signed in")

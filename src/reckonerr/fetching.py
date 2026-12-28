@@ -5,6 +5,7 @@ from types import MappingProxyType
 
 from .availability import CONFIDENCES, ready
 
+PER_REQUEST = 500  # songs: trawlerr takes no more at once
 ACTIONS = ("fetch", "review", "skip")
 # an approved plan: fetch everything not skipped (read-only: it's every caller's default)
 FETCH_ALL = MappingProxyType(dict.fromkeys(CONFIDENCES, "fetch"))
@@ -33,7 +34,7 @@ def action_for(row, policy):
 
 def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, carry=None, allowance=None, leave_out=(),
           wait=True):  # fmt: skip
-    """One trawlerr request for every row that needs fetching or review. Returns the
+    """Ask trawlerr for every row that needs fetching or review. Returns the
     mapping row number -> [request id, track index], rows the policy skipped, and rows
     over the download limit (allowance; None: no limit).
     carry: rows still waiting in an earlier run's review ({row: [request, index]}),
@@ -64,17 +65,24 @@ def fetch(rows, trawlerr, policy, progress=lambda st: None, *, settings=None, ca
         send = [(r, review) for r, review in send if r["n"] not in over]
     if not send:
         return mapping, skipped, over
-    try:
-        job_id = trawlerr.request([track_request(r, review) for r, review in send], settings=settings)
-    except Exception as e:
-        if allowance:
-            allowance.not_sent(e)
-        raise
-    final = trawlerr.wait(job_id, progress) if wait else None
+    asked = []  # (request ID, its rows)
+    for i in range(0, len(send), PER_REQUEST):
+        some = send[i : i + PER_REQUEST]
+        try:
+            job_id = trawlerr.request([track_request(r, review) for r, review in some], settings=settings)
+        except Exception as e:
+            if allowance and not asked:  # else some are on their way, and stay counted
+                allowance.not_sent(e)
+            raise
+        asked.append((job_id, [r["n"] for r, _ in some]))
+    states = {}
+    for job_id, rows_ in asked:
+        mapping.update({str(n): [job_id, i] for i, n in enumerate(rows_)})
+        if wait:
+            final = trawlerr.wait(job_id, progress)
+            states |= {n: t["state"] for n, t in zip(rows_, final["tracks"], strict=False)}
     if allowance and wait:
-        states = [t["state"] for t in final["tracks"]]
-        allowance.settle({r["n"]: states[i] for i, (r, _) in enumerate(send) if i < len(states)})
-    mapping.update({str(r["n"]): [job_id, i] for i, (r, _) in enumerate(send)})
+        allowance.settle(states)
     return mapping, skipped, over
 
 
