@@ -103,10 +103,12 @@ playlists, addresses or keys. (`reckonerr report` prints it too, without the lat
 
 ## Similar projects
 
-If reckonerr isn't what you need, one of these may be: [Aurral](https://github.com/lklynet/aurral),
-[Curatorr](https://github.com/MickyGX/curatorr), [digarr](https://github.com/iuliandita/digarr),
-[Explo](https://github.com/LumePart/Explo) and [Soulbeet](https://github.com/terry90/soulbeet). They
-make playlists or find new music for a self-hosted server too, each in its own way.
+I started trawlerr, and then reckonerr, because none of the other projects in this space did quite
+what I was looking for. One of them may well suit you better:
+[Aurral](https://github.com/lklynet/aurral), [Curatorr](https://github.com/MickyGX/curatorr),
+[digarr](https://github.com/iuliandita/digarr), [Explo](https://github.com/LumePart/Explo) and
+[Soulbeet](https://github.com/terry90/soulbeet). They make playlists or find new music for a
+self-hosted server too, each in its own way.
 
 ## License
 
