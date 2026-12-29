@@ -82,6 +82,15 @@ CREATE TABLE unsure_choices (user TEXT PRIMARY KEY, choice TEXT NOT NULL);
 -- when songs came out and their genres (facts.py), by artist and title
 CREATE TABLE facts (song TEXT PRIMARY KEY, year INTEGER, genres TEXT NOT NULL, at REAL NOT NULL);
 """,
+    12: """
+-- what was played, as the music server's plugin reported it (live.py). how: played (half of it,
+-- or four minutes), skipped (on to another song before that) or left (it just stopped)
+CREATE TABLE plays (
+    id INTEGER PRIMARY KEY, user TEXT NOT NULL, server_song_id TEXT NOT NULL, artist TEXT NOT NULL,
+    title TEXT NOT NULL, player TEXT NOT NULL, at REAL NOT NULL, position REAL NOT NULL, length REAL, how TEXT NOT NULL
+);
+CREATE INDEX plays_user ON plays (user, at);
+""",
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -433,6 +442,26 @@ class State:
         with self.write() as c:
             rows = [(song, year, json.dumps(genres), now) for song, (year, genres) in found.items()]
             c.executemany("INSERT OR REPLACE INTO facts VALUES (?, ?, ?, ?)", rows)
+
+    # -- what was played ---------------------------------------------------------
+    def keep_play(self, user, player, song, *, at, position, how, since):
+        """Write down a song that's over, and forget those before `since`; its number."""
+        with self.write() as c:
+            c.execute("DELETE FROM plays WHERE at < ?", (since,))
+            return c.execute(
+                "INSERT INTO plays (user, server_song_id, artist, title, player, at, position, length, how) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (user, song["id"], song["artist"], song["title"], player, at, position, song["length"], how),
+            ).lastrowid
+
+    def replay(self, row, how):
+        """What became of a song is clear only now, unless it had been played enough."""
+        self._exec("UPDATE plays SET how = ? WHERE id = ? AND how = 'left'", (how, row))
+
+    def plays(self, user, since, count=-1):
+        """What someone played since then, the newest first."""
+        return self.all("SELECT * FROM plays WHERE user = ? AND at > ? ORDER BY at DESC, id DESC LIMIT ?",
+                        (user, since, count))  # fmt: skip
 
     # -- the download limit ----------------------------------------------------
     def take_downloads(self, user, source_key, tool, plan_id, rows, *, per_run, per_day, now, window_s):

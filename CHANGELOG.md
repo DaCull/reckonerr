@@ -1,5 +1,14 @@
 # What's new in reckonerr
 
+## 0.27.0 (2026-12-28)
+
+- A plugin for Navidrome: the Instant Mix or radio button of the app you use plays reckonerr's
+  radio, with songs from your library, and what you skip stays away. See docs/navidrome.md for how
+  to install it; `reckonerr.ndp` is attached to this release.
+- `reckonerr heard` shows what you played lately, if Navidrome has the plugin.
+
+The database gets a new layout; the one before is kept beside it as `.before-layout-12`.
+
 ## 0.26.0 (2026-12-28)
 
 - Playlists with more than 500 songs to get work. trawlerr takes 500 at once, so the whole

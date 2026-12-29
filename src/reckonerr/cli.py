@@ -714,6 +714,21 @@ def _radio_json(run, seed):
     }  # fmt: skip
 
 
+def cmd_heard(ctx, args):
+    """What someone played lately, as the Navidrome plugin reported it."""
+    user = ctx.cfg.user(args.user)
+    rows = ctx.state.plays(user.name, 0, args.count)
+    for r in rows:
+        of = f" of {_clock(r['length'])}" if r["length"] else ""
+        print(f"{_when(r['at'])}  {r['how']:7}  {r['artist']} - {r['title']}, {_clock(r['position'])}{of}")
+    if not rows:
+        print("nothing yet: it takes the plugin (see docs/navidrome.md)")
+
+
+def _clock(seconds):
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
+
+
 def cmd_hide(ctx, args):
     """Artists that radios don't suggest to someone."""
     user = ctx.cfg.user(args.user)
@@ -901,6 +916,10 @@ def main(argv=None):
     p.add_argument("--change", type=int, metavar="N", help="how many of its songs change each time")
     p.add_argument("--user")
     p.set_defaults(fn=cmd_renew)
+    p = sub.add_parser("heard", help="what you played lately, if Navidrome has the plugin")
+    p.add_argument("--count", type=int, default=20)
+    p.add_argument("--user")
+    p.set_defaults(fn=cmd_heard)
     p = sub.add_parser("hide", help="an artist that radios shouldn't suggest to you; without a name, list them")
     p.add_argument("artist", nargs="?")
     p.add_argument("--undo", action="store_true", help="let the artist back in")

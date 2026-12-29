@@ -64,6 +64,10 @@ changes comparable.
 who goes, draws replacements the same way, and leaves the others where they are. `facts.py` finds
 years and genres, only for radios with limits on them.
 
+`live.py` is the radio inside a music app. The plugin in `navidrome-plugin/` passes on what an app asks
+Navidrome for and what it plays; `live.py` answers with songs from the library within seconds (steps 3
+to 5 again), and works out from the reports what was played and what was skipped. The plugin itself decides nothing.
+
 ## What must always hold
 
 If you change something, these are what to keep. Most have a test that fails when they don't.
@@ -89,12 +93,13 @@ If you change something, these are what to keep. Most have a test that fails whe
 | `availability.py`, `fetching.py`, `delivery.py` | the three layers |
 | `importer.py`, `follow.py`, `limits.py`, `unsure.py` | running them, following up, and the rules for asking |
 | `tools.py`, `sources.py`, `gather.py`, `sound.py`, `facts.py` | asking the outside world |
-| `radio.py`, `mix.py`, `previews.py`, `station.py`, `renew.py` | the radio |
+| `radio.py`, `mix.py`, `previews.py`, `station.py`, `renew.py`, `live.py` | the radio |
 | `subscriptions.py` | playlists brought over on a schedule |
 | `memory.py` | songs, runs, and what people did with them |
 | `state.py` | the database, its layouts, plans and settings made on the page |
 | `clients.py`, `servers.py` | trawlerr, and Navidrome |
 | `api.py`, `web.py`, `signin.py`, `keys.py`, `web/` | the API, the page, signing in |
+| `navidrome-plugin/` | the Navidrome plugin, in Go |
 | `config.py`, `report.py`, `cli.py` | settings, the bug report, the command line |
 
 Another music server needs a class in `servers.py` and a line in `SERVERS`; nothing else knows about

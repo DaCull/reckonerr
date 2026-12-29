@@ -151,7 +151,7 @@ def test_additions_noted_by_the_version_before_are_kept(world, tmp_path):
     c.executescript(
         "DROP TABLE api_keys; DROP TABLE gathered; DROP TABLE added;"
         "DROP TABLE web_sessions; DROP TABLE radios; DROP TABLE radio_defaults; DROP TABLE hidden_artists;"
-        "DROP TABLE facts; DROP TABLE unsure_choices; ALTER TABLE playlists DROP COLUMN unsure;"
+        "DROP TABLE plays; DROP TABLE facts; DROP TABLE unsure_choices; ALTER TABLE playlists DROP COLUMN unsure;"
         "ALTER TABLE playlists DROP COLUMN keep_added; PRAGMA user_version = 3;"
     )
     world.state = State(str(tmp_path / "s.db"))

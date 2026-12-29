@@ -14,10 +14,12 @@ own account, so any app can play them.
   the same songs in the same order.
 - **Subscriptions**: ListenBrainz playlists that change, such as your weekly ones, brought over on a
   schedule.
+- **In the app you use**: with the [Navidrome plugin](docs/navidrome.md), the Instant Mix button plays
+  reckonerr's radio from your library, and learns from what you skip.
 - **It remembers.** A song you take out of a playlist stays out of it. An artist you don't want isn't
   suggested again.
 
-Status: v0.26, personal use. Navidrome is the only music server it works with.
+Status: v0.27, personal use. Navidrome is the only music server it works with.
 
 ## Written mostly by AI: human review wanted
 
@@ -89,6 +91,7 @@ What it does by default, and can be told to do otherwise:
 - [docs/radio.md](docs/radio.md): starting songs, renewal, limits on years and genres, every knob
 - [docs/playlists.md](docs/playlists.md): imports, subscriptions, songs trawlerr isn't sure of, the
   download limit, songs you add or take out
+- [docs/navidrome.md](docs/navidrome.md): the Navidrome plugin, for radio in your music app
 - [docs/settings.md](docs/settings.md): the config, several people, the web page, the database
 - [docs/api.md](docs/api.md): keys, and every request
 - [ARCHITECTURE.md](ARCHITECTURE.md): how it's built, for reading or changing the code

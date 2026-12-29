@@ -21,3 +21,16 @@ jobs:
       - run: ruff check src tests
       - run: ruff format --check src tests
       - run: pytest -q
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.25"
+          cache-dependency-path: navidrome-plugin/go.sum
+      - run: test -z "$(gofmt -l .)" && GOOS=wasip1 GOARCH=wasm go vet .
+        working-directory: navidrome-plugin
+      - run: navidrome-plugin/build.sh
+      - name: Navidrome takes it
+        run: docker run --rm -v "$PWD/navidrome-plugin:/p:ro" deluan/navidrome:0.65.0 plugin validate /p/reckonerr.ndp

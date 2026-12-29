@@ -725,7 +725,10 @@ def looks_at_library(settings):
 class Radio:
     """Gets a starting song's candidates together, for one user."""
 
-    def __init__(self, cfg, state, trawlerr, server, *, user, now=time.time):
+    def __init__(self, cfg, state, trawlerr, server, *, user, now=time.time, known=None):
+        """known: {(artist, title): (MusicBrainz ID, ID on the server)} of starting songs that
+        needn't be looked up."""
+        self.known = known or {}
         self.cfg, self.state, self.trawlerr, self.server = cfg, state, trawlerr, server
         self.user, self.now = user, now
         self.took = []  # (service, seconds) for each time one was asked
@@ -771,6 +774,10 @@ class Radio:
 
     def find(self, text):
         """(the starting song, its ID on the music server or None, [notes])"""
+        if isinstance(text, tuple) and text in self.known:
+            start, (mbid, start_id) = named(text), self.known[text]
+            start.mbid = mbid or None
+            return start, start_id, []
         start, start_id, note = start_song(text, self.trawlerr, self.user)
         if not start.mbid or not start_id:
             with contextlib.suppress(Exception):  # it only helps; the library is read again later

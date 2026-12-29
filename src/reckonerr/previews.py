@@ -53,8 +53,15 @@ class Previews:
     def settings(self, user, given):
         return settings_for(self.cfg, self.state, user, given)
 
+    # -- for a player ------------------------------------------------------------------
+    def prepared(self, user, artist, title, settings, *, mbid=None, song_id=None):
+        """[its lock, radio.Prepared, when] for a song of the library, about which nothing has
+        to be looked up any more. Hold the lock while choosing from it."""
+        known = {(artist, title): (mbid, song_id)}
+        return self._prepared(user, [(artist, title)], "", settings, listening=False, known=known)
+
     # -- previews --------------------------------------------------------------------
-    def _prepared(self, user, starts, style, settings, listening):
+    def _prepared(self, user, starts, style, settings, *, listening, known=None):
         far, looks = settings.distance >= radio.FAR, radio.looks_at_library(settings)
         knobs = [getattr(settings, k) for k in GATHERING]
         key = json.dumps([user.name, starts, style.casefold(), far, looks, knobs, listening, facts.limited(settings)])
@@ -67,7 +74,7 @@ class Previews:
                 self.gathered.popitem(last=False)
         with entry[0]:  # who asks for the same meanwhile waits for this answer
             if entry[1] is None:
-                make = maker(self.cfg, self.state, self.trawlerr, self.server_for(user), user, self.now)
+                make = maker(self.cfg, self.state, self.trawlerr, self.server_for(user), user, self.now, known)
                 try:
                     with self._a_turn(user.name):
                         entry[1] = prepare(make, starts, settings, style=style, listening=listening)
@@ -97,7 +104,7 @@ class Previews:
         playlist: the key of the playlist it's for: what was taken out of that stays out."""
         given = given or {}
         settings, seed = self.settings(user, given), random.randrange(10**6) if seed is None else seed
-        entry = self._prepared(user, starts, style, settings, listening)
+        entry = self._prepared(user, starts, style, settings, listening=listening)
         with entry[0]:  # choosing writes the scores into the songs
             p = entry[1]
             out = {tuple(x.split("|", 1)) for x in left_out if "|" in x}
@@ -150,9 +157,9 @@ class Previews:
         return found[1], found[2], found[3]
 
 
-def maker(cfg, state, trawlerr, server, user, now=time.time):  # noqa: PLR0917
+def maker(cfg, state, trawlerr, server, user, now=time.time, known=None):  # noqa: PLR0917
     """Makes a radio.Radio for someone, each time it's called."""
-    return lambda: radio.Radio(cfg, state, trawlerr, server, user=user, now=now)
+    return lambda: radio.Radio(cfg, state, trawlerr, server, user=user, now=now, known=known)
 
 
 def prepare(make, starts, settings, *, style="", listening=False, fresh=False):

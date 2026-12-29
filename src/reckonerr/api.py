@@ -23,6 +23,7 @@ from . import (
     __version__,
     fetching,
     gather,
+    live,
     mix,
     previews,
     radio,
@@ -84,6 +85,7 @@ class Api:
         self.previews = previews.Previews(cfg, state, trawlerr, server_for, now)
         self.follower = Follower(cfg, state, trawlerr, server_for, now)
         self.signin = SignIn(cfg, state, server_for, lambda name, pw: servers.sign_in(cfg, name, pw), now)
+        self.live = live.Live(cfg, state, self.previews, server_for, person=self.signin.person, now=now)
 
     @contextlib.contextmanager
     def playing(self, name):
@@ -506,6 +508,45 @@ class Api:
                         log.info("%s, song %s: trawlerr's pick wasn't taken: %s", p["name"], n, e)
         return taken
 
+    # -- for the music server's plugin --------------------------------------------
+    def _listener(self, who, body):
+        """Whom a report or a request of the plugin is about: it knows only the account."""
+        user = self.live.user(_text(body, "account"))
+        if not user or user.name not in who:
+            raise Refused(404, "nobody here has that account, or this key isn't for them")
+        return user
+
+    def live_next(self, who, body):
+        """Songs of the library to go on with, for a player that asked for some."""
+        user, kind, count = self._listener(who, body), body.get("kind"), body.get("count", 25)
+        if kind not in ("song", "album", "artist"):
+            raise Refused(400, "kind must be song, album or artist")
+        if not isinstance(count, int) or isinstance(count, bool):
+            raise Refused(400, "count must be a whole number")
+        asked = {"id": _text(body, "id"), "artist": _text(body, "artist"), "mbid": body.get("mbid") or None}
+        asked["title"] = "" if kind == "artist" else _text(body, "title")
+        if asked["mbid"] and not re.fullmatch(r"[0-9a-fA-F-]{36}", str(asked["mbid"])):
+            asked["mbid"] = None
+        try:
+            return {"songs": self.live.next(user, kind, asked, count)}
+        except live.Late:
+            raise Refused(503, "it's still asking around: try again in a moment") from None
+
+    def live_heard(self, who, body):
+        """What a player is doing."""
+        user, song, state = self._listener(who, body), body.get("song"), body.get("state")
+        if state not in live.STATES or not isinstance(song, dict):
+            raise Refused(400, f"it takes a song, and a state: {', '.join(live.STATES)}")
+        song = {k: _text(song, k) for k in ("id", "artist", "title")} | {"length": _seconds(song.get("length"))}
+        position, rate = _seconds(body.get("position")), _seconds(body.get("rate", 1.0))
+        self.live.heard(user, _text(body, "player"), state, song, position=position, rate=rate)
+        return {}
+
+    def live_plays(self, who):
+        """What was played lately, and what became of it, the newest first."""
+        rows = self.state.plays(self._one(who).name, 0, 50)
+        return {"plays": [{k: r[k] for k in ("at", "artist", "title", "position", "length", "how")} for r in rows]}
+
     def _schedule(self, body, r):
         """What's asked for; what isn't mentioned stays as it is (r: the radio, if there's one)."""
         now = {"every": None, "change": None} if r is None else r
@@ -668,6 +709,20 @@ def _number(query, name, default, most=2**53):
     return int(text)
 
 
+def _text(body, name):
+    """A text of a request that has to be there; a very long one is cut."""
+    value = body.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise Refused(400, f"{name} is missing")
+    return value.strip()[:MAX_TEXT]
+
+
+def _seconds(value):
+    """A number that isn't below 0, or 0."""
+    good = isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < 10**6
+    return float(value) if good else 0.0
+
+
 def may_see(api, rec):
     """The people a key is for, as far as they're still in the config."""
     names = {u.name for u in api.cfg.users}
@@ -700,6 +755,15 @@ def answer(api, rec, method, path, query, *, body=None):
                 raise Refused(409, str(e)) from None
         if path == "/api/v1/hidden-artists":
             return 200, api.hide(who, body)
+        if path == "/api/v1/live/next":
+            try:
+                return 200, api.live_next(who, body)
+            except previews.Busy:
+                raise Refused(429, "it's still busy with other radios: try again in a moment") from None
+            except ValueError as e:  # nothing to go on
+                raise Refused(409, str(e)) from None
+        if path == "/api/v1/live/heard":
+            return 200, api.live_heard(who, body)
         if path == "/api/v1/unsure":
             return 200, api.choose_unsure(who, body.get("choice"))
         if path == "/api/v1/reviews/accept":
@@ -756,6 +820,8 @@ def answer(api, rec, method, path, query, *, body=None):
         return 200, api.radio_settings(who)
     if path == "/api/v1/hidden-artists":
         return 200, api.hidden(who)
+    if path == "/api/v1/live/heard":
+        return 200, api.live_plays(who)
     for name in ("playlists", "subscriptions", "limits", "reviews", "unsure"):
         if path == f"/api/v1/{name}":
             return 200, getattr(api, name)(who)
