@@ -280,6 +280,28 @@ def test_over_http(site):  # noqa: F811
     assert site.ask("/live/heard", who="other")[1] == {"plays": []}
 
 
+def test_their_own_rules(site):  # noqa: F811
+    site.cfg.skips.song_days = 9
+    site.cfg.users[0].skips = {"artist_times": 5}
+    said = site.ask("/skips")[1]
+    assert (said["settings"]["song_days"], said["settings"]["artist_times"], said["own"]) == (9, 5, [])
+    said = site.ask("/skips", {"settings": {"song_days": 0, "artist_times": 3, "artist_hours": 1.5}})[1]
+    assert said["own"] == ["artist_hours", "artist_times", "song_days"] and said["usual"]["artist_times"] == 5
+    said = site.ask("/skips", {"settings": {"artist_times": None, "forgive": False}})[1]
+    now = said["settings"]
+    assert (now["song_days"], now["artist_times"], now["artist_hours"], now["forgive"]) == (0, 5, 1.5, False)
+    for bad in ({"song_days": -1}, {"song_days": "1"}, {"songs": 1}, {"forgive": 1}, [1]):
+        assert site.ask("/skips", {"settings": bad})[0] == 400
+    assert site.ask("/skips")[1]["settings"] == now
+    assert site.ask("/skips", who="other")[1]["settings"]["song_days"] == 9  # theirs alone
+
+    one = {"account": "me", "player": "p", "song": song("one"), "state": "stopped", "position": 30}
+    site.ask("/skips", {"settings": {"played_percent": 10}})
+    site.ask("/live/heard", one)
+    assert site.ask("/live/heard")[1]["plays"][0]["how"] == "played"
+    assert site.ask("/skips", {"settings": None})[1]["own"] == []
+
+
 def test_the_command(ctx, tmp_path, capsys):  # noqa: F811
     args = ["--config", str(tmp_path / "c.toml"), "heard"]
     cli.main(args)

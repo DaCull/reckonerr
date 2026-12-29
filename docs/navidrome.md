@@ -11,7 +11,8 @@ It also listens along. Navidrome tells it what's being played, and reckonerr dra
 - what you've just heard, or were just offered, doesn't come again for six hours, if there's
   enough else
 
-All of that [can be changed](#skips).
+All of that can be changed on the **Listening** page of reckonerr's web page, which also shows what you
+played lately and what it counted as.
 
 Artists you've hidden stay out too, and your own radio defaults count (web page: Radio > More settings).
 
@@ -21,8 +22,8 @@ Navidrome's page, start another Instant Mix.
 
 ## Skips
 
-These are the settings, with what they are if you don't change them. They go into
-`/config/reckonerr.toml`; restart reckonerr afterwards.
+Each person can set their own on the **Listening** page. For everyone who hasn't, the config decides:
+`/config/reckonerr.toml` (restart reckonerr afterwards). This is what it does if you change nothing:
 
 ```toml
 [skips]
@@ -39,7 +40,7 @@ forgive = true            # playing a song makes up for earlier skips of it, and
 repeat_hours = 6          # songs you just heard or were just offered don't come again for this long
 ```
 
-Someone can have their own, in their `[[users]]` entry; what isn't there is as in `[skips]`:
+Someone can have their own there too, in their `[[users]]` entry; what isn't in it is as in `[skips]`:
 
 ```toml
 [[users]]
@@ -71,7 +72,7 @@ changes**, so turn it on again; the settings stay.
 
 Start an Instant Mix, and look at reckonerr's log: `live radio for sam: 25 of 25 songs in 4.1 s`.
 The first one for a song takes a few seconds, while it asks the services; after that it's immediate.
-`reckonerr heard` shows what you played lately, and what it made of it.
+The Listening page, or `reckonerr heard`, shows what you played lately and what it counted as.
 
 If reckonerr is off or takes too long, or no service knows the song, Navidrome picks the songs as it
 would without the plugin. Its log says why.

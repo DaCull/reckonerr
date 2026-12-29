@@ -247,6 +247,7 @@ def test_radios_from_before(tmp_path):
     state._exec("DROP TABLE unsure_choices")
     state._exec("DROP TABLE facts")
     state._exec("DROP TABLE plays")
+    state._exec("DROP TABLE skip_rules")
     state._exec("ALTER TABLE playlists DROP COLUMN unsure")
     state._exec("PRAGMA user_version = 7")
     r = State(path).radio(*KEY)

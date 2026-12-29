@@ -129,6 +129,12 @@ input[type="range"] { width: 100%; accent-color: var(--accent); height: 24px; ma
 .switch button i { width: 18px; height: 18px; border-radius: 50%; background: #fff; }
 .switch button[aria-checked="true"] { background: #b57f12; justify-content: flex-end; }
 
+.switch .dim, .rule .dim { display: block; }
+.rule { display: flex; align-items: center; gap: 14px; }
+.rule label { flex: 1; min-width: 0; }
+.rule .unit { flex: none; width: 146px; display: flex; align-items: center; gap: 8px; }
+.stack > h2:not(:first-child) { border-top: 1px solid var(--line); padding-top: 14px; }
+
 /* reviews */
 .review { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .cands { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -168,5 +174,6 @@ dialog .row { justify-content: flex-end; }
   .t.fold:not(.play) th, .t.fold:not(.play) td { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) { .wait.busy img { animation: none; } .songs.old { transition: none; } }
+@media (max-width: 480px) { .side { padding: 6px 4px; gap: 0; } .side a { padding: 11px 10px; } .side a svg { display: none; } }
 dialog.wide { width: min(680px, 94vw); max-width: none; }
 textarea.report { width: 100%; box-sizing: border-box; font: 12px/1.5 ui-monospace, monospace; resize: vertical; }

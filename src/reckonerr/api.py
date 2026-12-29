@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import (
     __version__,
+    config,
     fetching,
     gather,
     live,
@@ -547,6 +548,32 @@ class Api:
         rows = self.state.plays(self._one(who).name, 0, 50)
         return {"plays": [{k: r[k] for k in ("at", "artist", "title", "position", "length", "how")} for r in rows]}
 
+    def skips(self, who):
+        """The rules for skips: what counts, which of them are their own, and the server's."""
+        user = self._one(who)
+        usual = self.cfg.skips_for(user)
+        return {
+            "settings": dataclasses.asdict(self.live.rules(user)),
+            "own": sorted(k for k in self.state.skip_rules(user.name) if hasattr(usual, k)),
+            "usual": dataclasses.asdict(usual),
+            "limits": config.SKIP_LIMITS,
+        }
+
+    def set_skips(self, who, body):
+        """Change some of them; null: as the server has it. {"settings": null}: all of them."""
+        user, given = self._one(who), body.get("settings", {})
+        own = self.state.skip_rules(user.name) if given is not None else {}
+        if given is not None:
+            if not isinstance(given, dict):
+                raise Refused(400, "settings must be an object")
+            own = {k: v for k, v in (own | given).items() if v is not None}
+            try:
+                config.check_skips(own, "skips")
+            except ValueError as e:
+                raise Refused(400, str(e)) from None
+        self.state.keep_skip_rules(user.name, own)
+        return self.skips(who)
+
     def _schedule(self, body, r):
         """What's asked for; what isn't mentioned stays as it is (r: the radio, if there's one)."""
         now = {"every": None, "change": None} if r is None else r
@@ -764,6 +791,8 @@ def answer(api, rec, method, path, query, *, body=None):
                 raise Refused(409, str(e)) from None
         if path == "/api/v1/live/heard":
             return 200, api.live_heard(who, body)
+        if path == "/api/v1/skips":
+            return 200, api.set_skips(who, body)
         if path == "/api/v1/unsure":
             return 200, api.choose_unsure(who, body.get("choice"))
         if path == "/api/v1/reviews/accept":
@@ -822,7 +851,7 @@ def answer(api, rec, method, path, query, *, body=None):
         return 200, api.hidden(who)
     if path == "/api/v1/live/heard":
         return 200, api.live_plays(who)
-    for name in ("playlists", "subscriptions", "limits", "reviews", "unsure"):
+    for name in ("playlists", "subscriptions", "limits", "reviews", "unsure", "skips"):
         if path == f"/api/v1/{name}":
             return 200, getattr(api, name)(who)
     if m := re.fullmatch(r"/api/v1/playlists/([0-9a-f]{12})", path):

@@ -44,6 +44,8 @@ is right and doesn't keep it. An account that isn't in `[[users]]` can't get in.
 - **Playlists**: what's in each one and why, what's on its way, what you took out, and for a
   radio, when it renews itself and how many of its songs change. "Keep a copy" makes an
   ordinary playlist of the songs that are there now, which reckonerr leaves alone.
+- **Listening**: with the [Navidrome plugin](navidrome.md), what you played in your music app and
+  whether it counted as skipped, and what skips do.
 - **Activity**: downloads used, what was made, and songs trawlerr isn't sure of, which you can
   answer there.
 

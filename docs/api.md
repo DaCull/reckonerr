@@ -42,6 +42,7 @@ seconds since 1970, and an error is `{"error": "..."}`.
 | `GET /reviews`, `POST /reviews/<plan>/<row>` | songs trawlerr isn't sure of; the answer to one |
 | `POST /live/next` | `{"account", "kind": "song", "album" or "artist", "id", "artist", "title", "mbid", "count"}`: songs of the library to go on with, for a music server's plugin; `account` is the listener's name there. It takes up to 22 seconds, then it's a 503 |
 | `POST /live/heard`, `GET /live/heard` | `{"account", "player", "state": "starting", "playing", "paused", "stopped" or "expired", "song": {"id", "artist", "title", "length"}, "position", "rate"}`: what a player is doing; what was played lately |
+| `GET /skips`, `POST /skips` | the rules for skips: theirs now, which of them are their own, and the server's; `{"settings": {name: value, or null for the server's}}`, or `{"settings": null}` for all of the server's |
 | `GET /listen/<song>`, `GET /clip?artist=&title=` | a song from the library; Deezer's clip of one |
 
 What's for one person needs `?user=` if the key is for several. `[server] port = 0` turns the

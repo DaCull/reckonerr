@@ -1,7 +1,7 @@
 {
   "name": "reckonerr",
   "author": "DaCull",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "description": "Instant Mix and radio from reckonerr, which learns from what you skip",
   "website": "https://github.com/DaCull/reckonerr",
   "permissions": {

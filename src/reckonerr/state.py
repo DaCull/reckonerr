@@ -91,6 +91,10 @@ CREATE TABLE plays (
 );
 CREATE INDEX plays_user ON plays (user, at);
 """,
+    13: """
+-- a listener's own rules for skips, made on the web page (config.Skips)
+CREATE TABLE skip_rules (user TEXT PRIMARY KEY, settings TEXT NOT NULL);
+""",
 }
 LAYOUT = max(STEPS)
 KEEP_DOWNLOADS_S = 30 * 86400
@@ -391,6 +395,13 @@ class State:
 
     def keep_radio_defaults(self, user, settings):
         self._exec("INSERT OR REPLACE INTO radio_defaults (user, settings) VALUES (?, ?)", (user, json.dumps(settings)))
+
+    def skip_rules(self, user):
+        r = self._one("SELECT settings FROM skip_rules WHERE user = ?", (user,))
+        return json.loads(r["settings"]) if r else {}
+
+    def keep_skip_rules(self, user, settings):
+        self._exec("INSERT OR REPLACE INTO skip_rules (user, settings) VALUES (?, ?)", (user, json.dumps(settings)))
 
     def playlists(self, user=None):
         with self.lock:

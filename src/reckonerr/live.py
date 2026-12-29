@@ -81,6 +81,11 @@ class Live:
                 self.known[account] = found
         return found[0]
 
+    def rules(self, user):
+        """What skips mean for them: their own choices on the page, then the config's."""
+        usual, own = self.cfg.skips_for(user), self.state.skip_rules(user.name)
+        return dataclasses.replace(usual, **{k: v for k, v in own.items() if hasattr(usual, k)})
+
     # -- what's being played -----------------------------------------------------------
     def heard(self, user, player, state, song, *, position, rate=1.0):
         """A player's report. song: {id, artist, title, length}. Some come late or not at
@@ -102,7 +107,7 @@ class Live:
                 if before.row is None:  # it never said that it stopped
                     before.position, before.playing = before.reached(now), False
                     self._note(user, player, before, "skipped")
-                elif now - before.at <= self.cfg.skips_for(user).moved_on_seconds:
+                elif now - before.at <= self.rules(user).moved_on_seconds:
                     self.state.replay(before.row, "skipped")
             self.players[key] = Now(song, position, now, rate, playing=state != "paused")
             if len(self.players) > 500:
@@ -111,12 +116,12 @@ class Live:
 
     def _note(self, user, player, over, how):
         """Write down a song that's over; returns its line, or 0 if there's nothing to say."""
-        song, far, rules = over.song, over.position, self.cfg.skips_for(user)
+        song, far, rules = over.song, over.position, self.rules(user)
         if was_played(far, song["length"], rules):
             how = "played"
         elif far < rules.ignore_seconds:
             return 0
-        keep = max([KEEP_DAYS, *(self.cfg.skips_for(u).song_days for u in self.cfg.users)])
+        keep = max([KEEP_DAYS, *(self.rules(u).song_days for u in self.cfg.users)])
         return self.state.keep_play(
             user.name, player, song, at=over.at, position=far, how=how, since=self.now() - keep * DAY_S
         )
@@ -149,7 +154,7 @@ class Live:
         with self.lock:
             some = self.handed[user.name]
             some.extend((self.now(), s.by, title_key(s.title)) for s in songs)
-            while some and self.now() - some[0][0] > self.cfg.skips_for(user).repeat_hours * HOUR_S:
+            while some and self.now() - some[0][0] > self.rules(user).repeat_hours * HOUR_S:
                 some.popleft()
         took = time.monotonic() - began
         log.info("live radio for %s: %d of %d songs in %.1f s", user.name, len(out), count, took)
@@ -177,7 +182,7 @@ class Live:
         return {"id": found["server_song_id"], **{k: found.get(k) for k in ("artist", "title", "mbid")}}
 
     def _choose(self, user, p, settings, count):
-        now, name, rules = self.now(), user.name, self.cfg.skips_for(user)
+        now, name, rules = self.now(), user.name, self.rules(user)
         recent = now - rules.repeat_hours * HOUR_S
         far = now - max(rules.song_days * DAY_S, rules.artist_hours * HOUR_S)
         plays = self.state.plays(name, min(far, recent))

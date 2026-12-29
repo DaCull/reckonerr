@@ -43,6 +43,7 @@ const ICONS = {
   radio: ["M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0", "m15.5 8.5-2 5-5 2 2-5z"],
   playlists: ["M4 6h16M4 12h10M4 18h7", "M14 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0"],
   activity: ["M3 12h4l3 8 4-16 3 8h4"],
+  listening: ["M4 14v-2a8 8 0 0 1 16 0v2", "M4 14h3v6H4zM17 14h3v6h-3z"],
   close: ["M5 5l14 14M19 5 5 19"],
   play: ["M7 4.5v15l12-7.5z"],
   never: ["M3.5 12a8.5 8.5 0 1 0 17 0a8.5 8.5 0 1 0-17 0", "M6 6l12 12"],
@@ -50,6 +51,7 @@ const ICONS = {
 };
 
 function toast(text, bad = false) {
+  for (const t of [...$toasts.children]) if (t.textContent === text) t.remove(); // once is enough
   const t = h("div", { class: bad ? "toast bad" : "toast" }, text);
   $toasts.append(t);
   setTimeout(() => t.remove(), 6000);
@@ -172,8 +174,8 @@ function playButton(s) {
 }
 
 // -- the shell -------------------------------------------------------------------------
-const NAV = [["radio", "Radio"], ["playlists", "Playlists"], ["activity", "Activity"]];
-const PAGES = { radio: pageRadio, playlists: pagePlaylists, playlist: pagePlaylist, activity: pageActivity, review: pageReview };
+const NAV = [["radio", "Radio"], ["playlists", "Playlists"], ["listening", "Listening"], ["activity", "Activity"]];
+const PAGES = { radio: pageRadio, playlists: pagePlaylists, playlist: pagePlaylist, listening: pageListening, activity: pageActivity, review: pageReview };
 const UNDER = { playlist: "playlists", review: "activity" };
 let me = null, timer = null, drawing = 0, $badge = null;
 
@@ -640,6 +642,60 @@ async function pagePlaylist(id) {
   }
   await load();
   return box;
+}
+
+// -- what they listen to, in a music app -------------------------------------------------
+const HOW = { played: ["played", "here"], skipped: ["skipped", "ask"], left: ["stopped", "dim"] };
+/** The rules for skips. Each is saved as soon as it's changed. */
+function skipRules(now, redraw) {
+  const save = async (settings, say) => { try { redraw(await api("/skips", { settings })); toast(say); } catch (e) { complain(e); redraw(now); } };
+  const number = (name, before, after, dim) => {
+    const [low, high] = now.limits[name];
+    const input = h("input", { class: "in", type: "number", min: low, max: high, step: name.endsWith("_hours") ? "any" : 1, required: true, value: now.settings[name], width: "84px", id: `skip-${name}`,
+      onchange: () => { if (!input.checkValidity()) return void input.reportValidity(); save({ [name]: Number(input.value) }, "Saved."); } });
+    return h("div", { class: "rule" }, h("label", { for: `skip-${name}` }, before, dim ? h("span", { class: "dim" }, dim) : null), h("span", { class: "unit" }, input, h("span", { class: "dim" }, after)));
+  };
+  const forgive = h("button", { type: "button", role: "switch", "aria-checked": String(now.settings.forgive), "aria-label": "Playing a song makes up for skipping it",
+    onclick: () => save({ forgive: !now.settings.forgive }, "Saved.") }, h("i"));
+  return [
+    h("h2", {}, "What a skip does"),
+    number("song_times", "A song stays out once it's skipped", "times"),
+    number("song_days", "and that lasts for", "days", "0: it may come back at once"),
+    number("artist_times", "An artist has a rest after", "skips", "0: never"),
+    number("artist_hours", "if they happen within", "hours", "the rest is as long"),
+    h("div", { class: "switch" }, h("span", {}, "Playing a song makes up for skipping it", h("span", { class: "dim" }, "and for skipping others by its artist")), forgive),
+    number("repeat_hours", "Songs just heard or offered don't repeat for", "hours"),
+    h("h2", {}, "What counts as a skip"),
+    number("played_percent", "It counts as played after", "% of it"),
+    number("played_seconds", "or after this, if that's sooner", "seconds", "0: only the percentage counts"),
+    number("ignore_seconds", "Ignore songs left sooner than", "seconds", "going through the queue"),
+    number("moved_on_seconds", "A song I stop is skipped if another starts within", "seconds"),
+    h("p", { class: "dim" }, "What counts as a skip is decided when a song ends, so changes there are for songs from now on."),
+    now.own.length ? h("div", {}, h("button", { class: "btn", onclick: () => save(null, "Back to the server's settings.") }, "Back to the server's settings")) : null,
+  ];
+}
+async function pageListening() {
+  const [{ plays }, rules] = await Promise.all([api("/live/heard"), api("/skips")]);
+  const $rules = h("section", { class: "panel pad stack", "aria-label": "Skips" }), $plays = h("div", {});
+  const redraw = (now) => {
+    const at = $rules.contains(document.activeElement) ? document.activeElement.id : null;
+    fill($rules, skipRules(now, redraw));
+    if (at) document.getElementById(at)?.focus();
+  };
+  const list = (all) => fill($plays, all.length ? h("div", { class: "panel box" }, h("table", { class: "t fold" },
+    h("thead", {}, h("tr", {}, ["Song", "What it counted as", "When"].map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, all.map((s) => h("tr", {}, h("th", { scope: "row" }, h("span", { class: "strong" }, s.title), h("div", { class: "dim" }, s.artist)),
+      h("td", {}, h("span", { class: `state ${HOW[s.how][1]}` }, HOW[s.how][0]), h("span", { class: "dim" }, ` at ${mmss(s.position) || "0:00"}${s.length ? ` of ${mmss(s.length)}` : ""}`)),
+      h("td", { class: "small" }, when(s.at)))))))
+    : h("div", { class: "panel wait" }, h("p", {}, "Nothing yet. This fills up when Navidrome has reckonerr's plugin and you play something in your music app."),
+      h("a", { class: "btn", href: "https://github.com/DaCull/reckonerr/blob/main/docs/navidrome.md", target: "_blank", rel: "noreferrer" }, "How to install it")));
+  const look = async () => { list((await api("/live/heard")).plays); again(20000, look); };
+  list(plays);
+  redraw(rules);
+  again(20000, look);
+  return [h("h1", {}, "Listening"),
+    h("p", { class: "dim" }, "What you played in your music app, and what the radio there (its Instant Mix) makes of it."),
+    h("div", { class: "two" }, $plays, $rules)];
 }
 
 // -- activity --------------------------------------------------------------------------

@@ -1,5 +1,14 @@
 # What's new in reckonerr
 
+## 0.29.0 (2026-12-29)
+
+- A new page, Listening: what you played in your music app and whether it counted as played or
+  skipped, and the settings for skips. Each person has their own; `[skips]` in the config is for
+  those who haven't changed anything. (It takes the Navidrome plugin.)
+
+The database gets a new layout; the one before is kept beside it as `.before-layout-13`. The
+plugin only has a new version number; an older one works just as well.
+
 ## 0.28.0 (2026-12-29)
 
 - What the radio in your music app makes of skips can be set: what counts as a skip, how many it
