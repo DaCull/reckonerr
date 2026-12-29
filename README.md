@@ -19,7 +19,7 @@ own account, so any app can play them.
 - **It remembers.** A song you take out of a playlist stays out of it. An artist you don't want isn't
   suggested again.
 
-Status: v0.27, personal use. Navidrome is the only music server it works with.
+Status: v0.28, personal use. Navidrome is the only music server it works with.
 
 ## Written mostly by AI: human review wanted
 

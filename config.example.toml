@@ -75,6 +75,19 @@ web = true
 at = "04:30"                         # the time of day they do (local)
 change = 50                          # the share of the songs that changes each time, in percent, unless a radio has its own
 
+# What the radio in your music app makes of skips (with the Navidrome plugin; docs/navidrome.md).
+[skips]
+played_percent = 50                  # from here on a song counts as played, and leaving it isn't a skip
+played_seconds = 240                 # or from here on, if that's sooner (0: only the percentage counts)
+ignore_seconds = 2                   # left sooner than this, it's ignored: you were going through the queue
+moved_on_seconds = 10                # a song you stopped was skipped if the next one starts this soon
+song_times = 1                       # skipped this often, a song stays out ...
+song_days = 30                       # ... for this many days (0: it may come back at once)
+artist_times = 2                     # this many skips of one artist within artist_hours, and they have a rest (0: never)
+artist_hours = 6
+forgive = true                       # playing a song makes up for earlier skips of it, and for its artist's
+repeat_hours = 6                     # songs you just heard or were just offered don't come again for this long
+
 [state]
 database = "/config/reckonerr.db"
 keep_plans = 10                      # plans kept per user and source (the newest applied one always stays)
@@ -91,6 +104,7 @@ listenbrainz_user = ""       # their ListenBrainz name, for lb:weekly-exploratio
 # queue_hours = 0            # their subscriptions' wait in an uploader's queue (default: [review])
 # downloads_per_run = 50     # their own download limits (default: [limits])
 # downloads_per_day = 100
+# skips = { song_days = 7, artist_times = 0 }   # their own; the rest as in [skips]
 
 # Playlists re-imported on a schedule by `reckonerr serve` (the container's default).
 # [[subscriptions]]

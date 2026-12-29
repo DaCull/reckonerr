@@ -10,7 +10,7 @@ import pytest
 from test_radio import Library, ctx, town, web, youtube  # noqa: F401 - fixtures
 from test_web import site  # noqa: F401 - a fixture
 
-from reckonerr import __version__, cli, gather, live, radio
+from reckonerr import __version__, cli, config, gather, live, radio
 from reckonerr.keys import Keys
 from reckonerr.state import State
 
@@ -24,7 +24,8 @@ def song(name, artist="Artist 01", length=200.0):
 @pytest.fixture
 def at(tmp_path):
     """A listener whose clock the test moves."""
-    s = SimpleNamespace(t=1_800_000_000.0, state=State(str(tmp_path / "l.db")), user=SimpleNamespace(name="me"))
+    s = SimpleNamespace(t=1_800_000_000.0, state=State(str(tmp_path / "l.db")), user=config.User("me"))
+    s.cfg = config.Config(users=[s.user])
     s.owned, s.settings, s.asked, s.lib = ALL, radio.Settings(new=0), [], Library()
 
     def prepared(user, artist, title, settings, **known):
@@ -32,7 +33,7 @@ def at(tmp_path):
         return [threading.Lock(), town(s.owned), s.t]
 
     shared = SimpleNamespace(settings=lambda user, given: s.settings, prepared=prepared)
-    s.live = live.Live(None, s.state, shared, lambda u: s.lib, person=lambda name: None, now=lambda: s.t)
+    s.live = live.Live(s.cfg, s.state, shared, lambda u: s.lib, person=lambda name: None, now=lambda: s.t)
 
     def heard(state, what, position=0.0, *, after=0, player="phone", **more):
         s.t += after
@@ -91,13 +92,13 @@ def test_two_players_and_other_people(at):
     at.heard("starting", song("two"), after=20, player="desk")
     at.heard("stopped", song("one"), 195, after=175)
     assert at.plays() == [("one", "played", 195)]
-    at.live.heard(SimpleNamespace(name="other"), "phone", "starting", song("three"), position=0)
+    at.live.heard(config.User("other"), "phone", "starting", song("three"), position=0)
     assert at.plays() == [("one", "played", 195)] and at.state.plays("other", 0) == []
 
 
 def test_old_plays_are_forgotten(at):
     at.heard("stopped", song("one"), 199)
-    at.heard("stopped", song("two"), 199, after=live.KEEP_S + 1, player="desk")
+    at.heard("stopped", song("two"), 199, after=live.KEEP_DAYS * 86400 + 1, player="desk")
     assert at.plays() == [("two", "played", 199)]
 
 
@@ -152,6 +153,79 @@ def test_a_hidden_artist(at):
     at.owned = {"artist 01", "artist 02"}
     at.state.hide_artist("me", gather.artist_key("Artist 01"), "Artist 01", at.t)
     assert {s["artist"] for s in at.next(12)} == {"Artist 02"}
+
+
+def test_what_counts_as_a_skip(at):
+    at.cfg.skips = config.Skips(played_percent=90, played_seconds=0, ignore_seconds=30, moved_on_seconds=60)
+    at.heard("starting", song("one"))
+    at.heard("starting", song("two"), after=170)
+    at.heard("starting", song("three"), after=29)
+    at.heard("stopped", song("three"), 40, after=40)
+    at.heard("starting", song("four", length=0.0), after=50)
+    at.heard("starting", song("five"), after=250)  # nobody knows how long it is: the usual four minutes
+    assert at.plays() == [("one", "skipped", 170), ("three", "skipped", 40), ("four", "played", 250)]
+    at.user.skips = {"played_percent": 10}
+    at.heard("starting", song("six"), after=21)
+    assert at.plays()[-1] == ("five", "played", 21)
+
+
+def titles(at, times=60):
+    return {s["title"] for _ in range(times) for s in at.next(20)}
+
+
+def skip(at, name, artist="Artist 01", after=20):
+    at.heard("starting", song(name, artist))
+    at.heard("starting", song("Other", "Someone"), after=after)
+
+
+def test_how_often_and_how_long_a_song(at):
+    at.owned = {"artist 01"}
+    at.user.skips = {"song_times": 2, "song_days": 3, "artist_times": 0, "repeat_hours": 0}
+    skip(at, "Song 01-00")
+    assert "Song 01-00" in titles(at)
+    skip(at, "Song 01-00")
+    assert "Song 01-00" not in titles(at)
+    at.t += 3 * 86400
+    assert "Song 01-00" in titles(at)
+    at.user.skips["song_days"] = 0
+    skip(at, "Song 01-00")
+    skip(at, "Song 01-00")
+    assert "Song 01-00" in titles(at)
+
+
+def test_playing_a_song_makes_up_for_it(at):
+    at.owned = {"artist 01"}
+    at.user.skips = {"artist_times": 0, "repeat_hours": 0}
+    skip(at, "Song 01-00")
+    skip(at, "Song 01-00", after=190)
+    assert "Song 01-00" in titles(at)
+    at.user.skips["forgive"] = False
+    assert "Song 01-00" not in titles(at)
+    at.user.skips["forgive"] = True
+    skip(at, "Song 01-00")  # and again
+    assert "Song 01-00" not in titles(at)
+
+
+def test_when_an_artist_has_a_rest(at):
+    at.owned = {"artist 01", "artist 02"}
+    at.user.skips = {"artist_times": 3, "artist_hours": 48}
+    who = lambda: {s["artist"] for s in at.next(12)}  # noqa: E731
+    skip(at, "a")
+    skip(at, "b")
+    assert "Artist 01" in who()
+    at.t += 86400
+    skip(at, "c")
+    assert "Artist 01" not in who()
+    at.user.skips["artist_times"] = 0
+    assert "Artist 01" in who()
+
+
+def test_long_memories_are_kept(at):
+    at.cfg.users.append(config.User("other", skips={"song_days": 400}))
+    skip(at, "one")
+    at.t += 300 * 86400
+    skip(at, "two")
+    assert [p[0] for p in at.plays()] == ["one", "Other", "two"]
 
 
 def test_only_an_artist_is_named(at):

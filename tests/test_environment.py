@@ -56,3 +56,19 @@ def test_on_top_of_the_file(load):
 def test_what_cant_be(load, name, value):
     with pytest.raises(ValueError):
         load(**{name: value})
+
+
+def test_skips(load):
+    cfg = load('[skips]\nsong_days = 7\n[[users]]\nname = "me"\nskips = { artist_times = 0, artist_hours = 1.5 }\n'
+               '[[users]]\nname = "her"\n', RECKONERR__SKIPS__FORGIVE="false")  # fmt: skip
+    mine, hers = (cfg.skips_for(u) for u in cfg.users)
+    assert (mine.song_days, mine.forgive, mine.artist_times, mine.artist_hours) == (7, False, 0, 1.5)
+    assert (hers.song_days, hers.forgive, hers.artist_times) == (7, False, 2)
+
+
+@pytest.mark.parametrize("bad", ["song_days = -1", "song_day = 1", "played_percent = 100", 'forgive = "no"'])
+def test_skips_that_cant_be(load, bad):
+    with pytest.raises(ValueError, match="skips"):
+        load(f"[skips]\n{bad}\n")
+    with pytest.raises(ValueError, match="skips"):
+        load(f'[[users]]\nname = "me"\nskips = {{ {bad} }}\n')

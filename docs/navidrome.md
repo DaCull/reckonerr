@@ -6,16 +6,50 @@ similar songs, such as Tempus. It plays only songs that are in your library, and
 
 It also listens along. Navidrome tells it what's being played, and reckonerr draws conclusions:
 
-- a song you skipped stays out of these mixes for a month
+- a song you skipped stays out of these mixes for a month, unless you play it after all
 - skip two songs by an artist without playing one, and they have a rest for six hours
-- what you've just heard, or were just offered, doesn't come again in those six hours, if there's
+- what you've just heard, or were just offered, doesn't come again for six hours, if there's
   enough else
+
+All of that [can be changed](#skips).
 
 Artists you've hidden stay out too, and your own radio defaults count (web page: Radio > More settings).
 
 An app gets a list of songs at once, so a skip changes the next list and not the one that's
 playing. Tempus asks for the next one by itself when its queue runs out ("continuous play"); in
 Navidrome's page, start another Instant Mix.
+
+## Skips
+
+These are the settings, with what they are if you don't change them. They go into
+`/config/reckonerr.toml`; restart reckonerr afterwards.
+
+```toml
+[skips]
+played_percent = 50       # from here on a song counts as played, and leaving it isn't a skip
+played_seconds = 240      # or from here on, if that's sooner (0: only the percentage counts)
+ignore_seconds = 2        # left sooner than this, it's ignored: you were going through the queue
+moved_on_seconds = 10     # a song you stopped was skipped if the next one starts this soon
+
+song_times = 1            # skipped this often, a song stays out ...
+song_days = 30            # ... for this many days (0: it may come back at once)
+artist_times = 2          # this many skips of one artist within artist_hours, and they have a rest (0: never)
+artist_hours = 6
+forgive = true            # playing a song makes up for earlier skips of it, and for its artist's
+repeat_hours = 6          # songs you just heard or were just offered don't come again for this long
+```
+
+Someone can have their own, in their `[[users]]` entry; what isn't there is as in `[skips]`:
+
+```toml
+[[users]]
+name = "sam"
+skips = { song_times = 2, song_days = 7, artist_times = 0 }
+```
+
+Without a file, `RECKONERR__SKIPS__SONG_DAYS=7` does it. The lower half counts at once, also for
+earlier skips; the upper half decides about a song when it's over, so it counts from then on. To have
+skips ignored: `song_days = 0` and `artist_times = 0`.
 
 ## Install
 
@@ -45,7 +79,7 @@ would without the plugin. Its log says why.
 ## What it sees
 
 The plugin talks to reckonerr and nothing else. It passes on the song an app asks about or plays, how far
-it got, and whose account it is. reckonerr keeps that for 180 days in its own database, and
+it got, and whose account it is. reckonerr keeps that for 180 days (longer if `song_days` is) in its own database, and
 `reckonerr forget` deletes it. Accounts that aren't in reckonerr's config are left alone.
 
 The source is one short file, [main.go](../navidrome-plugin/main.go); `navidrome-plugin/build.sh` builds it.

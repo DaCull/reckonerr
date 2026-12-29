@@ -122,6 +122,41 @@ class Renew:
 
 
 @dataclass
+class Skips:
+    """What the radio in a music app (live.py) makes of what's skipped there. A person can
+    have their own, as `skips` in their [[users]] entry."""
+
+    # when it's a skip: another song came on before both of these were reached
+    played_percent: int = 50  # of a song: from here on it counts as played
+    played_seconds: int = 240  # or from here on, if that's sooner; 0: only the percentage counts
+    ignore_seconds: int = 2  # stopped sooner than this: it says nothing, they were going through the queue
+    moved_on_seconds: int = 10  # a song that was stopped is skipped if the next one starts this soon
+    # and what follows
+    song_times: int = 1  # skipped this often, a song stays out
+    song_days: int = 30  # for this long; 0: skipped songs may come back at once
+    artist_times: int = 2  # songs by one artist skipped within artist_hours: they have a rest; 0: never
+    artist_hours: float = 6
+    forgive: bool = True  # playing a song makes up for the skips of it before, and for its artist's
+    repeat_hours: float = 6  # songs just heard or offered don't come again for this long
+
+
+SKIP_LIMITS = {"played_percent": (1, 95), "played_seconds": (0, 3600), "ignore_seconds": (0, 60),
+               "moved_on_seconds": (0, 600), "song_times": (1, 100), "song_days": (0, 3650), "artist_times": (0, 100),
+               "artist_hours": (0, 8760), "repeat_hours": (0, 720)}  # fmt: skip
+
+
+def check_skips(values, where):
+    if not isinstance(values, dict) or set(values) - {f.name for f in dataclasses.fields(Skips)}:
+        known = ", ".join(f.name for f in dataclasses.fields(Skips))
+        raise ValueError(f"{where}: its settings are {known} (not {values!r})")
+    check_types(Skips, values, where)
+    for name, value in values.items():
+        low, high = SKIP_LIMITS.get(name, (False, True))
+        if not low <= value <= high:
+            raise ValueError(f"{where} {name} must be from {low} to {high} (not {value!r})")
+
+
+@dataclass
 class State:
     database: str = "/config/reckonerr.db"
     keep_plans: int = 10  # plans kept per user and source (the newest applied one always stays)
@@ -138,6 +173,7 @@ class User:
     queue_hours: float = 0  # their subscriptions' wait in an uploader's queue (default: [review])
     downloads_per_run: int | str | None = None  # default: [limits]
     downloads_per_day: int | str | None = None
+    skips: dict = field(default_factory=dict)  # their own; the rest as in [skips]
 
 
 @dataclass
@@ -185,6 +221,7 @@ class Config:
     server: Server = field(default_factory=Server)
     radio: RadioSettings = field(default_factory=RadioSettings)
     renew: Renew = field(default_factory=Renew)
+    skips: Skips = field(default_factory=Skips)
     users: list = field(default_factory=list)
     subscriptions: list = field(default_factory=list)
 
@@ -236,6 +273,10 @@ class Config:
             if s.source == source and (s.user or user.name) == user.name:
                 return self.playlists.keep_added_subscriptions if s.keep_added is None else s.keep_added
         return self.playlists.keep_added_imports
+
+    def skips_for(self, user):
+        """A listener's own settings for skips, on top of [skips]."""
+        return dataclasses.replace(self.skips, **user.skips)
 
     def downloads_per_day(self, user):
         return _limit(self.limits.downloads_per_day if user.downloads_per_day is None else user.downloads_per_day)
@@ -331,9 +372,11 @@ def load(path=None):
                     "queue_hours",
                     "downloads_per_run",
                     "downloads_per_day",
+                    "skips",
                 }
                 if unknown or "name" not in u:
                     raise ValueError(f"[[users]] entries need a name; unknown keys: {sorted(unknown)}")
+                check_skips(u.get("skips", {}), f"[[users]] {u['name']!r} skips")
                 cfg.users.append(User(**u))
             continue
         if section == "subscriptions":
@@ -355,6 +398,8 @@ def load(path=None):
             if not hasattr(target, key):
                 raise ValueError(f"unknown setting {section}.{key} in {path}")
         check_types(type(target), values, f"[{section}]")
+        if section == "skips":
+            check_skips(values, "[skips]")
         for key, value in values.items():
             setattr(target, key, value)
     cfg.trawlerr.api_key = os.environ.get("RECKONERR_TRAWLERR_API_KEY", cfg.trawlerr.api_key)

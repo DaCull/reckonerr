@@ -22,12 +22,9 @@ log = logging.getLogger("reckonerr")
 
 ANSWER_S = 22  # the server's plugins get 30 seconds; what isn't ready goes on being gathered for the next time
 MOST = 200  # songs in one answer
-SITTING_S = 6 * 3600  # what was heard or handed out this recently isn't again
-SKIPPED_S = 30 * 86400  # and neither is what was skipped
-ENOUGH = 2  # songs skipped by one artist, and none played: no more of them in this sitting
-MOVED_ON_S = 10  # another song this soon after one stopped: it was skipped
-GLANCE_S = 2  # less than this says nothing: that's looking for something in the queue
-KEEP_S = 180 * 86400
+SITTING_S = 6 * 3600  # a song played this recently is still what they're at
+HOUR_S, DAY_S = 3600, 86400
+KEEP_DAYS = 180  # what was played; longer if skipped songs stay out for longer
 KNOWN_S = 600
 STATES = ("starting", "playing", "paused", "stopped", "expired")
 
@@ -54,8 +51,12 @@ class Now:
         return min(far, self.song["length"]) if self.song["length"] else far
 
 
-def was_played(position, length):
-    return position >= min(length / 2 if length else 240, 240)
+def was_played(position, length, rules):
+    """rules: the listener's config.Skips."""
+    enough = [length * rules.played_percent / 100] if length else []
+    if rules.played_seconds or not enough:
+        enough.append(rules.played_seconds or 240)
+    return position >= min(enough)
 
 
 class Live:
@@ -101,7 +102,7 @@ class Live:
                 if before.row is None:  # it never said that it stopped
                     before.position, before.playing = before.reached(now), False
                     self._note(user, player, before, "skipped")
-                elif now - before.at <= MOVED_ON_S:
+                elif now - before.at <= self.cfg.skips_for(user).moved_on_seconds:
                     self.state.replay(before.row, "skipped")
             self.players[key] = Now(song, position, now, rate, playing=state != "paused")
             if len(self.players) > 500:
@@ -110,13 +111,14 @@ class Live:
 
     def _note(self, user, player, over, how):
         """Write down a song that's over; returns its line, or 0 if there's nothing to say."""
-        song, far = over.song, over.position
-        if was_played(far, song["length"]):
+        song, far, rules = over.song, over.position, self.cfg.skips_for(user)
+        if was_played(far, song["length"], rules):
             how = "played"
-        elif far < GLANCE_S:
+        elif far < rules.ignore_seconds:
             return 0
+        keep = max([KEEP_DAYS, *(self.cfg.skips_for(u).song_days for u in self.cfg.users)])
         return self.state.keep_play(
-            user.name, player, song, at=over.at, position=far, how=how, since=self.now() - KEEP_S
+            user.name, player, song, at=over.at, position=far, how=how, since=self.now() - keep * DAY_S
         )
 
     # -- the next songs ----------------------------------------------------------------
@@ -147,7 +149,7 @@ class Live:
         with self.lock:
             some = self.handed[user.name]
             some.extend((self.now(), s.by, title_key(s.title)) for s in songs)
-            while some and self.now() - some[0][0] > SITTING_S:
+            while some and self.now() - some[0][0] > self.cfg.skips_for(user).repeat_hours * HOUR_S:
                 some.popleft()
         took = time.monotonic() - began
         log.info("live radio for %s: %d of %d songs in %.1f s", user.name, len(out), count, took)
@@ -175,15 +177,14 @@ class Live:
         return {"id": found["server_song_id"], **{k: found.get(k) for k in ("artist", "title", "mbid")}}
 
     def _choose(self, user, p, settings, count):
-        now, name = self.now(), user.name
-        plays = self.state.plays(name, now - SKIPPED_S)
-        lately = [r for r in plays if r["at"] > now - SITTING_S]
-        no = keys(r for r in plays if r["how"] == "skipped") | keys(lately)
+        now, name, rules = self.now(), user.name, self.cfg.skips_for(user)
+        recent = now - rules.repeat_hours * HOUR_S
+        far = now - max(rules.song_days * DAY_S, rules.artist_hours * HOUR_S)
+        plays = self.state.plays(name, min(far, recent))
+        no = skipped_songs(plays, rules, now) | keys(r for r in plays if r["at"] > recent)
+        tired = tired_artists(plays, rules, now)
         with self.lock:
-            handed = {(who, title) for at, who, title in self.handed[name] if now - at <= SITTING_S}
-        skips = collections.Counter(first(r) for r in lately if r["how"] == "skipped")
-        fine = {first(r) for r in lately if r["how"] == "played"}
-        tired = {who for who, n in skips.items() if n >= ENOUGH and who not in fine}
+            handed = {(who, title) for at, who, title in self.handed[name] if at > recent}
 
         mine = dataclasses.replace(p, songs={k: s for k, s in p.songs.items() if s.owned and s.by not in tired})
         station.without_hidden(mine, self.state, user)
@@ -204,6 +205,27 @@ class Live:
             songs, _ = dataclasses.replace(mine, songs=some).play(how, seed, collections.Counter(s.by for s in chosen))
             chosen += songs
         return chosen[:count]
+
+
+def skipped_songs(plays, rules, now):
+    """The keys of songs that were skipped too often. plays: the newest first."""
+    times, played = collections.Counter(), set()
+    for r in plays:
+        if r["at"] <= now - rules.song_days * DAY_S:
+            break
+        if r["how"] == "skipped":
+            times.update(keys([r]) - played)
+        elif r["how"] == "played" and rules.forgive:
+            played |= keys([r])
+    return {k for k, n in times.items() if n >= rules.song_times}
+
+
+def tired_artists(plays, rules, now):
+    """The keys of artists who have a rest."""
+    lately = [r for r in plays if r["at"] > now - rules.artist_hours * HOUR_S]
+    times = collections.Counter(first(r) for r in lately if r["how"] == "skipped")
+    fine = {first(r) for r in lately if r["how"] == "played" and rules.forgive}
+    return {who for who, n in times.items() if 0 < rules.artist_times <= n and who not in fine}
 
 
 def norm_same(a, b):

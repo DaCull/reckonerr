@@ -1,5 +1,14 @@
 # What's new in reckonerr
 
+## 0.28.0 (2026-12-29)
+
+- What the radio in your music app makes of skips can be set: what counts as a skip, how many it
+  takes, how long a song or an artist stays out, and how soon songs may repeat. For everyone in the
+  new section `[skips]`, or for one person. See docs/navidrome.md.
+- Playing a song to the end, or most of it, makes up for having skipped it before.
+
+The Navidrome plugin only has a new version number; the one from 0.27.0 works just as well.
+
 ## 0.27.0 (2026-12-28)
 
 - A plugin for Navidrome: the Instant Mix or radio button of the app you use plays reckonerr's
